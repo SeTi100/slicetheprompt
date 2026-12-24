@@ -23,8 +23,8 @@ Der Nutzer ist kein CAD-Profi: erkläre Masse und Annahmen in Alltagssprache.
 - Abläufe: `teil`, `drucken`, `kalibrieren`, `status`, `schablone`, `baugruppe` (Claude Code: `.claude/commands/`,
   andere: `.agents/skills/` – Änderungen in beiden nachziehen).
 - CAD: **build123d** (Python, OpenCascade). Bausteine mit Toleranzen in `lib/parts.py`, Zahnräder in
-  `lib/gears.py`. `get_config` listet unter `bausteine` alle Funktionen mit Kurzbeschreibung –
-  die Dateien dafür **nicht** extra lesen.
+  `lib/gears.py`, Messen in `lib/measure.py`. `get_config` listet unter `bausteine` alle Funktionen
+  mit Kurzbeschreibung – die Dateien dafür **nicht** extra lesen.
 
 ## Feste Regeln
 1. Vor jedem neuen Teil `get_config` aufrufen. Regeln und Toleranzen dort (inkl. Kalibrierung aus
@@ -185,6 +185,9 @@ bb = part.bounding_box()                                  # bb.size.X / .Y / .Z,
 - Schrift: `extrude(Text("ABC", font_size=8, align=(Align.CENTER, Align.CENTER)), amount=0.6)`.
 - Kanten wählen: `part.edges().filter_by(Axis.Z)`, `.group_by(Axis.Z)[-1]` (oberste Ebene),
   `.filter_by_position(Axis.Z, z0, z1)`; Flächen: `part.faces().sort_by(Axis.Z)[-1]`.
+- Ist-Werte für `checks` mit `lib.measure` messen (`from lib.measure import *`), keine eigenen Messskripte:
+  `gaps_along(part, (0, 0, 10), "X")` → Spalte/Innenmasse `[(von, bis), …]`, `find_holes(part, hole_d(3.2))` →
+  Loch-Ø und Lochmitten, `section_size(part, z, near=(x, y))` → Aussen-Ø, Breite.
 - Hohlkörper: `offset(part, amount=-2, openings=part.faces().sort_by(Axis.Z)[-1])`.
 - `fillet`/`chamfer` scheitern bei zu grossen Radien → Radius verkleinern statt weglassen.
 - Fallen: `Polygon`-Punkte gegen den Uhrzeiger angeben (sonst zeigt die Fläche nach −Z und `extrude` geht nach
