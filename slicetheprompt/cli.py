@@ -250,8 +250,14 @@ def main(argv=None) -> int:
         s.add_argument(f"--{f}")
     s = sub.add_parser("print", help="G-Code mit Freigabe-Token hochladen und starten")
     s.add_argument("token")
+    s = sub.add_parser("release", help="Vorhandenen G-Code für den Kobra S1 prüfen und Freigabe-Token ausstellen")
+    s.add_argument("path")
+    s.add_argument("--drucker", default="kobra-s1")
+    s.add_argument("--slot", default="EXT", help="EXT (externe Spule) oder T1A–T1D")
+    s.add_argument("--material", default="", help="Material der externen Spule, falls der Drucker sie nicht meldet")
     for name in ("cancel", "pause", "resume"):
-        sub.add_parser(name)
+        s = sub.add_parser(name)
+        s.add_argument("--drucker", default=None)
     s = sub.add_parser("calib", help="Kalibrier-Testteil anlegen")
     s.add_argument("material")
     s.add_argument("--drucker", default=None)
@@ -377,6 +383,8 @@ def main(argv=None) -> int:
                       f"{sl['remain_pct']} %  Code {sl['code']}" if sl["loaded"] else "leer"))
             if (ext := st.get("external")) and "color_name" in ext:
                 print(f"EXT  –   {ext['type']} {ext['color']} {ext['color_name']}")
+            if a.drucker and not st["slots"] and not st.get("external"):
+                print("Drucker meldet kein ACE und keine externe Spule")
             if not st["map_identity"]:
                 print("Hinweis: Platzzuordnung (map) ist umgestellt")
         elif a.cmd == "filaments":
@@ -405,8 +413,10 @@ def main(argv=None) -> int:
         elif a.cmd == "print":
             _out(jobs.print_gcode(a.token))
         elif a.cmd in ("cancel", "pause", "resume"):
-            getattr(Moonraker(), a.cmd)()
-            _out({"ok": True, "action": a.cmd})
+            from .printers import control
+            _out(control(a.cmd, a.drucker))
+        elif a.cmd == "release":
+            _out(jobs.release_gcode(a.path, a.drucker, a.slot, a.material))
         elif a.cmd == "calib":
             _out(calibration.create_calibration_project(a.material, a.drucker))
         elif a.cmd == "applycal":

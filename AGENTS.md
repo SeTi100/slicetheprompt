@@ -163,7 +163,10 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
 - Lesen geht im LAN-Modus: `printer_status(drucker="kobra-s1")`, `cfs_status(drucker="kobra-s1")` (ACE-Plätze
   T1A–T1D und externe Spule `EXT`). `slice` wählt daraus die Spule; fest mit `filament: T1C` oder `filament: EXT`.
   Ist der Drucker nicht erreichbar, werden Farben der Reihe nach verteilt: dem Nutzer zeigen, was wo liegen muss.
-- Druckstart geht noch nicht: `slice` liefert nur die Datei und keinen Token. Ohne `drucker` ist immer der Hi gemeint.
+- Druckstart wie beim Hi: Token aus `slice`, dann nach ausdrücklichem „drucken“ `upload_and_print`. Vorher bestätigen
+  lassen, dass das Bett leer ist (die Düse tastet es bei jedem Start an). Meldet der Drucker keine klare Antwort, nie
+  erneut starten, sondern am Drucker nachsehen lassen. Steuern: `print_control(…, drucker="kobra-s1")`.
+  Vorhandene Datei: `uv run slicetheprompt release DATEI --slot EXT --material PLA`. Ohne `drucker` ist immer der Hi gemeint.
 
 ## Mehrfarbig
 - model.py definiert `bodies = {"name": Körper, …}` statt `part`. Körper dürfen sich **nicht

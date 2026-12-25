@@ -140,7 +140,7 @@ def test_project_uses_its_printer():
             ap = {"abc": {"used": False, "created": 9e12, "gcode": str(spec), "sha256": jobs._sha(spec),
                           "drucker": "kobra-s1"}}
             with patch.object(jobs, "_load", lambda: ap):
-                assert "nur den Hi" in _raises(PermissionError, jobs.print_gcode, "abc")
+                assert "nicht für den Anycubic Kobra S1" in _raises(PermissionError, jobs.print_gcode, "abc")
 
 
 def _orca():
@@ -166,11 +166,12 @@ def test_real_slices():
         with a, b, patch.object(config, "slicer_yaml", ziel), patch.object(slicer, "slicer_yaml", ziel), \
                 patch.dict(os.environ, {"SLICETHEPROMPT_ORCA_EXE": _orca()}), \
                 patch.object(jobs, "Moonraker", side_effect=AssertionError("Hi darf nicht gefragt werden")), \
+                patch.object(jobs, "APPROVALS", Path(td) / "approvals.json"), \
                 patch.object(jobs, "KobraLan", side_effect=PrinterOffline("Test")):
             eins = Path(pipeline.new_project("eins", "petg", drucker="kobra-s1")["path"])
             pipeline.run_all(eins.name, also_assembly="none")
             r = jobs.slice_project(eins.name, quality="grob", filament="T1C")
-            assert r["blocked"] == [] and r["approval_token"] is None and "Nur Datei" in r["hinweis"], r
+            assert r["blocked"] == [] and r["approval_token"], r
             assert (r["max_nozzle_temp"], r["max_bed_temp"], r["layer_height"]) == (250, 70, 0.28), r
             assert r["gcode"].endswith("_petg_grob_kobra-s1.gcode")
 

@@ -24,7 +24,7 @@ except Exception:  # mcp 2.x
 from . import calibration, jobs, pipeline
 from .config import list_printers, load_config
 from .moonraker import Moonraker
-from .printers import spools, status
+from .printers import control, spools, status
 
 INSTRUCTIONS = """\
 slicetheprompt erzeugt druckfertige Teile für den Creality Hi Combo (0,4-mm-Düse, PLA/PETG).
@@ -285,18 +285,18 @@ def filament_price(action: str = "list", name: str = "", preis: float = 0, gewic
 
 @server.tool()
 def upload_and_print(approval_token: str) -> dict:
-    """G-Code zum Freigabe-Token auf den Hi laden und Druck STARTEN.
+    """G-Code zum Freigabe-Token auf den Drucker laden, für den er gesliced wurde, und Druck STARTEN.
     Nur aufrufen, nachdem der Nutzer in diesem Chat ausdrücklich 'drucken' geschrieben hat,
     das Bett frei ist und das richtige Filament geladen ist."""
     return _safe(jobs.print_gcode, approval_token)
 
 
 @server.tool()
-def print_control(action: str) -> dict:
-    """Laufenden Druck steuern. action: 'pause' | 'resume' | 'cancel'."""
+def print_control(action: str, drucker: str = "") -> dict:
+    """Laufenden Druck steuern. action: 'pause' | 'resume' | 'cancel'. drucker leer = Hi, sonst z. B. 'kobra-s1'."""
     if action not in ("pause", "resume", "cancel"):
         return {"ok": False, "error": "action muss pause, resume oder cancel sein"}
-    return _safe(lambda: (getattr(Moonraker(), action)(), {"ok": True, "action": action})[1])
+    return _safe(control, action, drucker or None)
 
 
 @server.tool()

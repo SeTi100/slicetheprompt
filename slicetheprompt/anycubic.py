@@ -1,15 +1,17 @@
-"""Anycubic Kobra S1 im LAN-Modus mit Original-Firmware: Status und Spulen lesen.
+"""Anycubic Kobra S1 im LAN-Modus mit Original-Firmware: Status und Spulen lesen, Datei senden, Druck starten.
 
 Ablauf: GET http://<IP>:18910/info → signierter POST an /ctrl liefert (AES-verschlüsselt) die Zugangsdaten
 für den MQTT-Broker im Drucker (TLS, Port 9883). Dort werden Abfragen gestellt und Berichte empfangen.
 
-Dieses Modul kann nur lesen: _ABFRAGEN enthält alle Nachrichten, die es je sendet. Zugangsdaten bleiben im
-Speicher und erscheinen in keiner Ausgabe und keiner Fehlermeldung.
+status() und ace() stellen nur Abfragen. Auf den Drucker wirken allein hochladen(), starten() und steuern().
+Hochladen und Starten werden nie wiederholt: Ein zweiter Startbefehl während eines Auftrags bringt den Drucker
+durcheinander. Zugangsdaten bleiben im Speicher und erscheinen in keiner Ausgabe und keiner Fehlermeldung.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -20,6 +22,7 @@ import struct
 import time
 import urllib.parse
 import uuid
+from pathlib import Path
 
 import requests
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -32,6 +35,12 @@ INFO_PORT, MQTT_PORT = 18910, 9883
 _BASIS = "anycubic/anycubicCloud/v1"
 # Berichtsart → Aktion; reine Abfragen ohne Wirkung auf den Drucker
 _ABFRAGEN = {"info": "query", "multiColorBox": "getInfo", "extfilbox": "reportInfo", "peripherie": "query"}
+_BEFEHLE = {"pause": "pause", "resume": "resume", "cancel": "stop"}
+_NAME = re.compile(r"[A-Za-z0-9_()+-][A-Za-z0-9 ._()+-]{0,92}\.gcode")
+_UPLOAD_FEHLER = {19007: "Dateiname oder Dateityp nicht erlaubt", 19008: "Datei liess sich nicht speichern",
+                  19009: "Datei liess sich nicht speichern", 19010: "zu wenig Speicherplatz"}
+_START_FEHLER = {10101: "ein Auftrag ist noch aktiv", 10110: "Startbefehl nicht verstanden",
+                 10115: "Datei nicht lesbar"}
 _MAX_PAKET = 4_000_000
 
 
@@ -137,7 +146,7 @@ class KobraLan:
     # ---- Anmeldung
     def _http(self, method: str, url: str, **kw) -> dict:
         try:
-            r = requests.request(method, url, timeout=self.timeout, allow_redirects=False, **kw)
+            r = requests.request(method, url, allow_redirects=False, **{"timeout": self.timeout, **kw})
         except requests.RequestException as exc:       # Meldung ohne URL: darin stecken Signatur und Kennung
             raise PrinterOffline(f"Drucker unter {self.host} nicht erreichbar ({type(exc).__name__}). Eingeschaltet, "
                                  "LAN-Modus an, IP richtig?") from None
@@ -173,33 +182,47 @@ class KobraLan:
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise PrinterError("Zugangsdaten des Druckers nicht lesbar (andere Firmware?)") from None
 
+    @contextlib.contextmanager
+    def _sitzung(self):
+        """Angemeldete Verbindung: liefert (senden(art, aktion, data), berichte(sekunden) → (art, Nachricht))."""
+        z = self._zugang()
+        try:
+            m = _Mqtt(self.host, z["port"], z["user"], z["password"], self.timeout)
+            try:
+                m.abonnieren(f"{_BASIS}/printer/+/{z['model']}/{z['device']}/#")
+
+                def senden(art: str, aktion: str, data) -> None:
+                    m.senden(f"{_BASIS}/web/printer/{z['model']}/{z['device']}/{art}",
+                             {"type": art, "action": aktion, "timestamp": int(time.time() * 1000),
+                              "msgid": str(uuid.uuid4()), "data": data})
+
+                def berichte(sekunden: float):
+                    for thema, n in m.berichte(time.monotonic() + sekunden):
+                        teile = thema.split("/")
+                        if len(teile) > 1 and teile[-1] == "report":
+                            yield teile[-2], n
+
+                yield senden, berichte
+            finally:
+                m.schliessen()
+        except OSError as exc:
+            raise PrinterOffline(f"Verbindung zum Drucker unter {self.host} abgebrochen ({type(exc).__name__})") from None
+
     # ---- Abfragen
     def abfragen(self, *arten: str, warten: float = 5.0) -> dict[str, dict]:
         """Berichte der genannten Arten ({Art: data}). Arten ohne Antwort fehlen im Ergebnis."""
         for a in arten:
             if a not in _ABFRAGEN:
                 raise ValueError(f"Unbekannte Abfrage '{a}'")
-        z = self._zugang()
         out: dict[str, dict] = {}
-        try:
-            m = _Mqtt(self.host, z["port"], z["user"], z["password"], self.timeout)
-            try:
-                m.abonnieren(f"{_BASIS}/printer/+/{z['model']}/{z['device']}/#")
-                for a in arten:
-                    m.senden(f"{_BASIS}/web/printer/{z['model']}/{z['device']}/{a}",
-                             {"type": a, "action": _ABFRAGEN[a], "timestamp": int(time.time() * 1000),
-                              "msgid": str(uuid.uuid4()), "data": None})
-                for thema, n in m.berichte(time.monotonic() + warten):
-                    teile = thema.split("/")
-                    art = teile[-2] if len(teile) > 1 and teile[-1] == "report" else None
-                    if art in arten and isinstance(n.get("data"), dict):
-                        out[art] = n["data"]
-                    if len(out) == len(arten):
-                        break
-            finally:
-                m.schliessen()
-        except OSError as exc:
-            raise PrinterOffline(f"Verbindung zum Drucker unter {self.host} abgebrochen ({type(exc).__name__})") from None
+        with self._sitzung() as (senden, berichte):
+            for a in arten:
+                senden(a, _ABFRAGEN[a], None)
+            for art, n in berichte(warten):
+                if art in arten and isinstance(n.get("data"), dict):
+                    out[art] = n["data"]
+                if len(out) == len(arten):
+                    break
         return out
 
     def status(self) -> dict:
@@ -211,6 +234,75 @@ class KobraLan:
     def ace(self) -> dict:
         r = self.abfragen("multiColorBox", "extfilbox")
         return parse_ace(r.get("multiColorBox"), r.get("extfilbox"))
+
+
+    # ---- Drucken
+    def _frei(self) -> None:
+        st = self.status()
+        if st["busy"]:
+            raise PrinterError(f"Drucker ist beschäftigt ({st['state']}). Laden und Vorheizen zählen dazu.")
+
+    def hochladen(self, pfad: str | Path, name: str) -> str:
+        """G-Code in den Speicher des Druckers legen, ohne zu drucken. Liefert den gespeicherten Namen."""
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"Dateiname '{name}' nimmt der Drucker nicht an")
+        ziel = self._http("GET", f"http://{self.host}:{INFO_PORT}/info").get("fileUploadurl")
+        if not ziel or urllib.parse.urlsplit(ziel).hostname != self.host:
+            raise PrinterError("Drucker nennt keine eigene Adresse zum Hochladen. LAN-Modus an?")
+        inhalt = Path(pfad).read_bytes()
+        antwort = self._http("POST", ziel, timeout=600, headers={"X-File-Length": str(len(inhalt))},
+                             files={"filename": (None, name), "gcode": (name, inhalt, "application/octet-stream")})
+        code = antwort.get("code", 200)
+        if code not in (0, 200):
+            raise PrinterError(f"Drucker nimmt die Datei nicht an: {_UPLOAD_FEHLER.get(code, 'abgelehnt')} (Code {code})")
+        daten = antwort.get("data")
+        gespeichert = daten.get("gcode") if isinstance(daten, dict) else None
+        return gespeichert if isinstance(gespeichert, str) and _NAME.fullmatch(gespeichert) else name
+
+    def starten(self, name: str, ace: list[dict] | None = None, warten: float = 60.0) -> dict:
+        """Gespeicherte Datei EINMAL starten. ace: [{tool, color, type}] je Filament; None = externe Spule.
+
+        Jeder Start fährt die Düse zum Antasten aufs Bett: Es muss leer sein."""
+        self._frei()
+        plaetze = []
+        for s in ace or []:
+            farbe = [int((s.get("color") or "#FFFFFF")[i:i + 2], 16) for i in (1, 3, 5)]
+            plaetze.append({"paint_index": s["tool"], "ams_index": s["tool"], "paint_color": farbe, "ams_color": farbe,
+                            "material_type": s["type"]})
+        daten = {"taskid": "-1", "filename": name, "filepath": "/", "filetype": 1, "file_key": "", "file_name": "",
+                 "project_type": 1, "task_settings": {"ai_detect": 0, "camera_timelapse": 0},
+                 "ams_settings": {"use_ams": bool(plaetze), "ams_box_mapping": plaetze}}
+        try:
+            with self._sitzung() as (senden, berichte):
+                senden("print", "start", daten)
+                for art, n in berichte(warten):
+                    if art != "print" or n.get("action") != "start":
+                        continue
+                    code, zustand = n.get("code"), n.get("state")
+                    if zustand == "failed" or code not in (None, 0, 200):
+                        raise PrinterError(f"Drucker startet nicht: {_START_FEHLER.get(code, 'abgelehnt')} (Code {code})")
+                    if zustand not in ("init", "downloading", "checking"):
+                        return {"state": zustand}
+        except PrinterOffline as exc:
+            raise PrinterError(f"{exc}. Unklar, ob der Druck startet: am Drucker nachsehen, nicht erneut starten.") from None
+        raise PrinterError("Drucker hat den Start nicht bestätigt. Er kann trotzdem noch beginnen: am Drucker nachsehen, "
+                           "nicht erneut starten.")
+
+    def steuern(self, aktion: str) -> None:
+        """Laufenden Druck anhalten, fortsetzen oder abbrechen: pause | resume | cancel."""
+        befehl = _BEFEHLE[aktion]
+        auftrag = (self.abfragen("info").get("info") or {}).get("project") or {}
+        if not auftrag:
+            raise PrinterError("Es läuft kein Druck")
+        nummer = str(auftrag.get("task_id", auftrag.get("taskid", "-1")))
+        with self._sitzung() as (senden, berichte):
+            senden("print", befehl, {"taskid": nummer})
+            for art, n in berichte(10):
+                if art == "print" and n.get("action") == befehl:
+                    if n.get("state") == "failed":
+                        raise PrinterError(f"Drucker lehnt '{aktion}' ab (Code {n.get('code')})")
+                    return
+        raise PrinterError(f"Drucker hat '{aktion}' nicht bestätigt: am Drucker nachsehen")
 
 
 # ---------------------------------------------------------------- Berichte auswerten

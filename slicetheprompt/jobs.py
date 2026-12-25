@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import cfs as cfsmod
 from .anycubic import KobraLan
-from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, project_dir, project_printer
+from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, printer_id, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
 from .pipeline import body_names, body_slug, load_spec, render
 from .slicer import filament_file, gcode_info, gcode_safety, slice_model
@@ -113,8 +113,11 @@ def _plan_kobra(names: list[str], want: dict, prof_want: dict, material: str, cf
     if any(will_ext) or (ext and not im_ace):
         if any(will_ext) and not all(will_ext):
             raise LookupError("Externe Spule (EXT) und ACE lassen sich in einem Druck nicht mischen")
-        if not ext:
-            raise LookupError("Drucker meldet keine externe Spule: " + (state.get("error") or "am Drucker Material setzen"))
+        if not ext:      # nicht jede Firmware meldet sie; ausdrücklich verlangt gilt sie als eingelegt
+            ext = {"slot": "EXT", "type": material.upper()}
+            return ([eintrag(n, ext, 0) for n in names],
+                    [f"Druck von der externen Spule. Der Drucker meldet sie nicht: selbst prüfen, dass {material.upper()} "
+                     "eingelegt ist."])
         if not all(will_ext) and len({w for w in want.values() if w}) > 1:
             raise LookupError("Im ACE ist nichts geladen und die externe Spule hat nur eine Farbe – mehrfarbig geht so nicht")
         if (ext["type"] or "").lower() != material:
@@ -203,6 +206,83 @@ def _gebaut_fuer(d: Path) -> set[str]:
             for p in (d / "out" / "build.json", d / "out" / "print.json") if p.exists()} or {STANDARD_DRUCKER}
 
 
+def _freigeben(gcode: Path, projekt: str, drucker: str, quality: str, slots: list[dict]) -> str:
+    token = secrets.token_hex(3)
+    ap = _load()
+    ap[token] = {"gcode": str(gcode), "sha256": _sha(gcode), "created": time.time(), "project": projekt,
+                 "drucker": drucker, "quality": quality, "used": False, "slots": slots}
+    _save(ap)
+    return token
+
+
+def release_gcode(path: str, drucker: str, slot: str = "EXT", material: str = "") -> dict:
+    """Vorhandenen einfarbigen G-Code für den Kobra S1 prüfen und einen Freigabe-Token ausstellen (startet nichts).
+    material: was laut Nutzer auf der externen Spule ist, falls der Drucker sie nicht meldet."""
+    gcode = Path(path).resolve()
+    if printer_id(drucker) == STANDARD_DRUCKER:
+        raise ValueError("Freigabe vorhandener Dateien gibt es nur für den Kobra S1")
+    if gcode.suffix.lower() != ".gcode" or not gcode.is_file():
+        raise FileNotFoundError(f"Keine G-Code-Datei: {gcode}")
+    cfg, info, ace = load_config(drucker), gcode_info(gcode), KobraLan(drucker=drucker).ace()
+    slot = slot.strip().upper()
+    spule = ace["external"] if slot == "EXT" else next((s for s in ace["slots"] if s["slot"] == slot and s["loaded"]), None)
+    if not spule and slot == "EXT" and material:
+        spule = {"slot": "EXT", "type": material.upper()}
+    if not spule:
+        raise LookupError(f"Drucker meldet auf {slot} keine Spule – am Drucker laden und Material setzen")
+    s = {"body": "_single", "tool": 0 if slot == "EXT" else spule["tool"],
+         **{k: spule.get(k) for k in ("slot", "type", "code", "color")}}
+    problems = gcode_safety(info, cfg, None, expected_tools={s["tool"]: s["type"]})
+    problems += _kobra_probleme(gcode, [s])
+    if not info["filament_types"]:
+        problems.append("Kein Material im G-Code angegeben")
+    return {"gcode": str(gcode), "spule": s, "info": info, "blocked": problems,
+            "approval_token": None if problems else _freigeben(gcode, gcode.stem, drucker, "", [s]),
+            "hinweis": "Erst starten, wenn der Nutzer 'drucken' geschrieben hat und das Bett leer ist."}
+
+
+def _kobra_probleme(gcode: Path, slots: list[dict]) -> list[str]:
+    """Bei Druck ohne ACE löst jedes M117 nach dem ersten einen Filamentwechsel am Drucker aus."""
+    if any(s["slot"] == "EXT" for s in slots):
+        with open(gcode, encoding="utf-8", errors="replace") as f:
+            if sum(z.startswith("M117") for z in f) > 1:
+                return ["G-Code enthält mehrere M117, das löst beim Druck von der externen Spule Filamentwechsel aus"]
+    return []
+
+
+def _print_kobra(ap: dict, entry: dict, gcode: Path) -> dict:
+    k = KobraLan(drucker=entry["drucker"])
+    slots = entry["slots"]
+    if not all(s.get("slot") for s in slots):
+        raise PermissionError("Spulen waren beim Slicen nicht lesbar – Drucker einschalten und erneut slicen")
+    probs = _kobra_probleme(gcode, slots)
+    st = k.status()
+    if st["busy"]:
+        raise PrinterError(f"Drucker ist beschäftigt ({st['state']}). Laden und Vorheizen zählen dazu.")
+    ace = k.ace()
+    extern = slots[0]["slot"] == "EXT"
+    if extern:
+        ext = ace["external"]
+        ace = {"connected": True, "slots": [{**ext, "tool": 0}] if ext else []}
+    if not extern or ext:       # meldet der Drucker die externe Spule nicht, gilt die Angabe des Nutzers
+        probs += _check_slots(entry, ace)
+    if probs:
+        raise PermissionError("Druck nicht gestartet: " + "; ".join(probs))
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    stamm = re.sub(r"[^A-Za-z0-9_-]", "_", gcode.stem)[:70]
+    name = k.hochladen(gcode, f"stp_{stamp}_{stamm}.gcode")
+    # Vor dem Startbefehl verbrauchen: Auch bei unklarer Antwort darf er nie ein zweites Mal gesendet werden
+    entry.update(used=True, started=time.time(), remote=name)
+    _save(ap)
+    start = k.starten(name, None if extern else [{f: s[f] for f in ("tool", "color", "type")}
+                                                 for s in {s["tool"]: s for s in slots}.values()])
+    try:
+        st = k.status()
+    except PrinterError:
+        st = start
+    return {"started": True, "remote_file": name, "slots": slots, "status": st}
+
+
 def slice_project(project: str, material: str | None = None, quality: str | None = None,
                   filament=None, profile=None) -> dict:
     d = project_dir(project)
@@ -270,12 +350,8 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     nur_datei = cfg["printer"].get("verbindung") == "datei"
     token = None
     if not problems and not nur_datei:
-        token = secrets.token_hex(3)
-        ap = _load()
-        ap[token] = {"gcode": str(final), "sha256": _sha(final), "created": time.time(), "project": d.name,
-                     "drucker": drucker, "quality": quality, "used": False,
-                     "slots": [{k: p[k] for k in ("body", "slot", "tool", "type", "code", "color")} for p in plan]}
-        _save(ap)
+        token = _freigeben(final, d.name, drucker, quality,
+                           [{k: p[k] for k in ("body", "slot", "tool", "type", "code", "color")} for p in plan])
     slots = [{"body": p["body"], "slot": p["slot"], "tool": p["tool"], "type": p["type"], "code": p["code"],
               "color": p["color"], "profile": p["profile"]} for p in plan]
     (d / "out" / "slice.json").write_text(json.dumps({"gcode": str(final), "drucker": drucker, "material": fp["material"],
@@ -342,13 +418,14 @@ def print_gcode(token: str) -> dict:
     gcode = Path(entry["gcode"])
     if not gcode.exists() or _sha(gcode) != entry["sha256"]:
         raise PermissionError("G-Code wurde nach dem Slicen verändert – erneut slicen")
-    if entry.get("drucker", STANDARD_DRUCKER) != STANDARD_DRUCKER:
-        raise PermissionError(f"G-Code ist für '{entry['drucker']}' – slicetheprompt kann nur den Hi starten")
-    cfg = load_config()
+    drucker = entry.get("drucker", STANDARD_DRUCKER)
+    cfg = load_config(drucker)
     expected = {s["tool"]: s["type"] for s in entry.get("slots", [])} or None
     problems = gcode_safety(gcode_info(gcode), cfg, None, expected_tools=expected)
     if problems:
         raise PermissionError("Sicherheitsprüfung: " + "; ".join(problems))
+    if drucker != STANDARD_DRUCKER:
+        return _print_kobra(ap, entry, gcode)
     m = Moonraker()
     st = m.status()
     if st["klipper"] not in (None, "ready"):

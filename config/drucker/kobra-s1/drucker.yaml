@@ -7,7 +7,7 @@
 printer:
   name: Anycubic Kobra S1
   host: 192.168.1.36        # LAN-Modus am Drucker eingeschaltet; leer = keine Abfrage
-  verbindung: datei         # datei = G-Code nur als Datei; Status und Spulen werden gelesen, Druckstart fehlt noch
+  verbindung: lan           # lan = Druckstart über den LAN-Modus; datei = G-Code nur als Datei
   nozzle: 0.4
   bed: {x: 250, y: 250, z: 250}
   usable: {x: 240, y: 240, z: 240}   # mit Rand zum Bauraum

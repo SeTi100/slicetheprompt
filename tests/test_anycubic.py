@@ -38,8 +38,8 @@ EXT = {"type": "PLA", "color": [255, 255, 255], "loaded": 1}
 class FakePrinter:
     """HTTP-Anmeldung und TLS-MQTT auf 127.0.0.1; beantwortet nur, was in `antworten` steht."""
 
-    def __init__(self, antworten, ctrl_host="127.0.0.1", code=200):
-        self.gesendet, fake = [], self
+    def __init__(self, antworten, ctrl_host="127.0.0.1", code=200, upload=None):
+        self.gesendet, self.dateien, fake = [], [], self
         zugang = {"username": "u", "password": GEHEIM, "deviceId": "DEV", "modelId": "20025"}
 
         class H(BaseHTTPRequestHandler):
@@ -51,9 +51,15 @@ class FakePrinter:
                 self.wfile.write(b)
 
             def do_GET(self):
-                self._json({"token": TOKEN, "ctrlInfoUrl": f"http://{ctrl_host}:{fake.http.server_port}/ctrl"})
+                basis = f"http://{ctrl_host}:{fake.http.server_port}"
+                self._json({"token": TOKEN, "ctrlInfoUrl": f"{basis}/ctrl",
+                            "fileUploadurl": f"{basis}/gcode_upload?s={GEHEIM}"})
 
             def do_POST(self):
+                if self.path == f"/gcode_upload?s={GEHEIM}":
+                    fake.dateien.append((self.headers["X-File-Length"],
+                                         self.rfile.read(int(self.headers["Content-Length"]))))
+                    return self._json(upload or {"code": 200, "message": "success"})
                 q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
                 md5 = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
                 if q["sign"] != md5(md5(TOKEN[:16]) + q["ts"] + q["nonce"]) or code != 200:
@@ -91,10 +97,14 @@ class FakePrinter:
         return ctx
 
     def _broker(self):
-        try:
-            s = self.ctx.wrap_socket(self.srv.accept()[0], server_side=True)
-        except OSError:
-            return
+        while True:                    # eine Verbindung nach der anderen
+            try:
+                s = self.ctx.wrap_socket(self.srv.accept()[0], server_side=True)
+            except OSError:
+                return
+            self._bedienen(s)
+
+    def _bedienen(self, s):
         f = s.makefile("rb")
 
         def lesen():
@@ -121,9 +131,14 @@ class FakePrinter:
             self.gesendet.append((thema, msg["type"], msg["action"], msg["data"]))
             basis = f"anycubic/anycubicCloud/v1/printer/public/20025/DEV/{msg['type']}"
             for t, d in ((f"{basis}/response", {"msgid": "x"}),
-                         (f"{basis}/report", {"type": msg["type"], "data": self.antworten.get(msg["type"])})):
+                         *((f"{basis}/report", b) for b in self._berichte(msg))):
                 s.sendall(anycubic._paket(0x30, anycubic._text(t) + json.dumps(d).encode()))
         s.close()
+
+    def _berichte(self, msg):
+        if msg["type"] == "print":     # Befehle: Liste fertiger Berichte
+            return self.antworten.get("print", [])
+        return [{"type": msg["type"], "data": self.antworten.get(msg["type"])}]
 
     def __enter__(self):
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
@@ -179,6 +194,107 @@ def test_errors():
         assert "nicht erreichbar" in _raises(PrinterOffline, anycubic.KobraLan("127.0.0.1", timeout=1).status)
 
 
+FREI = {"state": "free", "project": None}
+GCODE = """G9111 bedTemp=55 extruderTemp=215
+M117
+G1 X10 Y10 E1
+; filament_type = PLA
+; printer_settings_id = Anycubic Kobra S1 0.4 nozzle
+"""
+
+
+def _bericht(state, code=200, action="start"):
+    return {"type": "print", "action": action, "state": state, "code": code, "data": {"taskid": "-1"}}
+
+
+def _befehle(f):
+    return [x for x in f.gesendet if x[1] == "print"]
+
+
+def test_upload():
+    with tempfile.TemporaryDirectory() as td:
+        g = Path(td) / "a.gcode"
+        g.write_text(GCODE, encoding="utf-8", newline="\n")
+        with FakePrinter({}) as (k, f):
+            assert k.hochladen(g, "stp_a.gcode") == "stp_a.gcode"
+            for name in ("../a.gcode", "a b;.gcode", "ü.gcode", "a.3mf", ".gcode"):
+                _raises(ValueError, k.hochladen, g, name)
+        (laenge, koerper), = f.dateien
+        assert int(laenge) == g.stat().st_size and g.read_bytes() in koerper and f.gesendet == []
+        assert b'name="gcode"; filename="stp_a.gcode"' in koerper and b'name="filename"\r\n\r\nstp_a.gcode' in koerper
+        with FakePrinter({}, upload={"code": 19010}) as (k, f):
+            assert "Speicherplatz" in _raises(PrinterError, k.hochladen, g, "a.gcode")
+        assert len(f.dateien) == 1                                          # keine Wiederholung
+        with FakePrinter({}, ctrl_host="example.com") as (k, f):
+            assert "eigene Adresse" in _raises(PrinterError, k.hochladen, g, "a.gcode")
+
+
+def test_start_and_control():
+    with FakePrinter({"info": FREI, "print": [_bericht("checking"), _bericht("preheating")]}) as (k, f):
+        assert k.starten("a.gcode") == {"state": "preheating"}
+    (_, _, aktion, d), = _befehle(f)
+    assert aktion == "start" and d["filename"] == "a.gcode" and d["ams_settings"] == {"use_ams": False, "ams_box_mapping": []}
+    with FakePrinter({"info": FREI, "print": [_bericht("preheating")]}) as (k, f):
+        k.starten("a.gcode", [{"tool": 2, "color": "#FF0010", "type": "PETG"}])
+    assert _befehle(f)[0][3]["ams_settings"] == {"use_ams": True, "ams_box_mapping": [
+        {"paint_index": 2, "ams_index": 2, "paint_color": [255, 0, 16], "ams_color": [255, 0, 16], "material_type": "PETG"}]}
+    with FakePrinter({"info": INFO}) as (k, f):
+        assert "beschäftigt" in _raises(PrinterError, k.starten, "a.gcode")
+    assert _befehle(f) == []
+    with FakePrinter({"info": FREI, "print": [_bericht("failed", 10115)]}) as (k, f):
+        assert "10115" in _raises(PrinterError, k.starten, "a.gcode")
+    with FakePrinter({"info": FREI}) as (k, f):
+        assert "nicht erneut" in _raises(PrinterError, k.starten, "a.gcode", None, 0.5)
+    assert len(_befehle(f)) == 1
+    lauf = {"info": {**INFO, "project": {**INFO["project"], "task_id": -1}}, "print": [_bericht("stopping", action="stop")]}
+    with FakePrinter(lauf) as (k, f):
+        k.steuern("cancel")
+    assert [x[2:] for x in _befehle(f)] == [("stop", {"taskid": "-1"})]
+    with FakePrinter({"info": FREI}) as (k, f):
+        assert "kein Druck" in _raises(PrinterError, k.steuern, "pause")
+
+
+def test_release_and_print():
+    with tempfile.TemporaryDirectory() as td:
+        g = Path(td) / "matrix.gcode"
+        g.write_text(GCODE, encoding="utf-8")
+        with patch.object(jobs, "APPROVALS", Path(td) / "approvals.json"), patch.object(jobs, "STATE_DIR", Path(td)):
+            def drucker(antworten):
+                f = FakePrinter(antworten)
+                k, _ = f.__enter__()
+                p = patch.object(jobs, "KobraLan", lambda **_: k)
+                p.start()
+                return f, lambda: (p.stop(), f.__exit__())
+
+            f, zu = drucker({"info": FREI, "extfilbox": None, "print": [_bericht("preheating")]})
+            with patch.object(anycubic.KobraLan.abfragen, "__kwdefaults__", {"warten": 0.5}):
+                try:
+                    assert "keine Spule" in _raises(LookupError, jobs.release_gcode, str(g), "kobra-s1")
+                    assert jobs.release_gcode(str(g), "kobra-s1", material="petg")["approval_token"] is None
+                    token = jobs.release_gcode(str(g), "kobra-s1", material="pla")["approval_token"]
+                    assert _befehle(f) == [] and f.dateien == []            # Freigabe allein bewirkt nichts
+                    r = jobs.print_gcode(token)
+                    assert r["started"] and r["remote_file"].endswith("_matrix.gcode") and len(f.dateien) == 1
+                    assert "schon verwendet" in _raises(PermissionError, jobs.print_gcode, token)
+                    assert len(_befehle(f)) == 1
+                    mehr = Path(td) / "m117.gcode"
+                    mehr.write_text(GCODE + "M117\n", encoding="utf-8")
+                    assert "M117" in str(jobs.release_gcode(str(mehr), "kobra-s1", material="pla")["blocked"])
+                finally:
+                    zu()
+
+            f, zu = drucker({"info": FREI, "extfilbox": EXT})
+            token = jobs.release_gcode(str(g), "kobra-s1")["approval_token"]
+            f.antworten["extfilbox"] = {**EXT, "type": "PETG"}
+            try:
+                assert "jetzt PETG" in _raises(PermissionError, jobs.print_gcode, token)
+                f.antworten.update(info=INFO)
+                assert "beschäftigt" in _raises(PrinterError, jobs.print_gcode, token)
+                assert f.dateien == [] and _befehle(f) == []
+            finally:
+                zu()
+
+
 def test_plan():
     cfg = config.load_config("kobra-s1")
     voll = anycubic.parse_ace(BOX, EXT)
@@ -192,6 +308,7 @@ def test_plan():
     assert plan({"a": "T1D"}, voll) == {"a": ("T1D", 3, "G")}
     assert plan({"a": "EXT"}, voll) == {"a": ("EXT", 0, "P")}
     assert plan({"a": None}, nur_ext) == {"a": ("EXT", 0, "P")}
+    assert plan({"a": "EXT"}, anycubic.parse_ace(None, None)) == {"a": ("EXT", 0, "P")}   # Firmware meldet sie nicht
     assert "eine Farbe" in _raises(LookupError, plan, {"a": "weiss", "b": "rot"}, nur_ext)
     assert "gewünscht ist PETG" in _raises(LookupError, plan, {"a": None}, nur_ext, "petg")
     assert plan({"a": "weiss"}, {"slots": [], "error": "offline"}) == {"a": ("T1A", 0, "P")}
