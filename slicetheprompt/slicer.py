@@ -309,7 +309,8 @@ def write_flat_profiles(sel: dict, idx: dict, pdir: Path = PROFILE_DIR, wahl: di
 
 
 def _safe_name(n: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", n)[:90]
+    # „PLA+“ und „PLA“ sind verschiedene Profile und dürfen nicht dieselbe Datei bekommen
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", n.replace("+", "plus"))[:90]
 
 
 def write_filament_catalog(sel: dict, idx: dict, pdir: Path = PROFILE_DIR, drucker: str = STANDARD_DRUCKER) -> dict:
@@ -440,6 +441,8 @@ def slicer_cfg(auto: bool = True, drucker: str | None = None) -> dict:
     cfg = load_config(drucker)
     s = cfg.get("slicer") or {}
     aktuell = drucker == STANDARD_DRUCKER or s.get("auswahl") == cfg.get("slicer_auswahl")
+    dateien = [e.get("file") for e in (s.get("catalog") or {}).values()]
+    aktuell = aktuell and len(dateien) == len(set(dateien))     # ältere Kataloge legten „PLA+“ über „PLA“
     if (_slicer_ok(s) and aktuell) or not auto:
         return s
     if drucker in _AUTO_SETUP_DONE:

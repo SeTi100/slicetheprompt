@@ -116,6 +116,12 @@ def test_named_profiles():
         assert {q: g["layer_height"] for q, g in got.items()} == {"fein": "0.12", "grob": "0.28"}
         assert got["fein"]["curr_bed_type"] == "Textured PEI Plate"
         assert list(slicer.write_filament_catalog(sel, idx, Path(td), "kobra-s1")) == ["f"]
+        for n in ("Anycubic PLA @S1", "Anycubic PLA+ @S1"):
+            idx[n] = {"type": "filament", "data": {"name": n, "filament_type": ["PLA"], "compatible_printers": [S1]},
+                      "user": False}
+        cat = slicer.write_filament_catalog(sel, idx, Path(td), "kobra-s1")
+        assert {n: json.loads(Path(e["file"]).read_text(encoding="utf-8"))["name"] for n, e in cat.items()} == {
+            n: n for n in ("Anycubic PLA @S1", "Anycubic PLA+ @S1", "f")}
     assert "fehlt" in _raises(RuntimeError, slicer.select_named, {**wahl, "process": "fehlt"}, idx)
 
 
