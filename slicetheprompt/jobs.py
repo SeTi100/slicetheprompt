@@ -123,6 +123,11 @@ def slice_project(project: str, material: str | None = None, quality: str | None
 
     fp = plan_filaments(project, material, filament, profile)
     plan = fp["plan"]
+    # spec.yaml → slicer_je_koerper: {Körper: {Slicer-Schlüssel: Wert}} (nur mit `bodies` in model.py)
+    je_koerper = spec.get("slicer_je_koerper") or {}
+    unknown = set(je_koerper) - {p["body"] for p in plan}
+    if unknown:
+        raise ValueError(f"slicer_je_koerper: unbekannte Körper {', '.join(sorted(map(str, unknown)))}")
     work = d / "out" / "slice"
     work.mkdir(parents=True, exist_ok=True)
 
@@ -135,7 +140,7 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     if fp["multicolor"]:
         bodies = [(p["body"], read_stl(d / "out" / f"print_{body_slug(p['body'])}.stl"), p["tool"] + 1)
                   for p in plan]
-        model = write_multipart_3mf(work / f"{d.name}.3mf", bodies, object_name=d.name)
+        model = write_multipart_3mf(work / f"{d.name}.3mf", bodies, object_name=d.name, settings=je_koerper)
         res = slice_model(model, fil_files, quality, outdir=work)
     else:
         res = slice_model(d / "out" / "print.stl", fil_files, quality, filament_ids=[plan[0]["tool"] + 1],
