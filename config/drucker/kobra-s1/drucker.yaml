@@ -29,6 +29,10 @@ slicer_auswahl:             # genaue Profilnamen, damit nie ein Profil des S1 Ma
   schichthoehen: {fein: 0.12, standard: 0.20, grob: 0.28}
   process_zusatz:
     curr_bed_type: Textured PEI Plate   # ohne Angabe heizt OrcaSlicer das Bett bei PLA nur auf 35 °C
+    # Bügelwerte aus der Testmatrix vom 25.12.2026 (weisses PLA). Gebügelt wird nur, wenn ein Teil in spec.yaml
+    # → slicer_je_koerper ironing_type: top setzt.
+    ironing_flow: 10%
+    ironing_speed: 100
   filament:
     pla: Anycubic PLA @Anycubic Kobra S1 0.4 nozzle
     petg: Anycubic PETG @Anycubic Kobra S1 0.4 nozzle
