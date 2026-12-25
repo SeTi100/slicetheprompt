@@ -33,6 +33,10 @@ slicer_auswahl:             # genaue Profilnamen, damit nie ein Profil des S1 Ma
     # → slicer_je_koerper ironing_type: top setzt.
     ironing_flow: 10%
     ironing_speed: 100
+    # Nach dem Benchy vom 25.12.2026 (Unterseite wellig, Lücken in der Deckfläche); Wirkung noch nicht im Druck geprüft
+    initial_layer_speed: 30          # Profil: 50
+    initial_layer_infill_speed: 50   # Profil: 80
+    top_surface_speed: 100           # Profil: 200
   filament:
     pla: Anycubic PLA @Anycubic Kobra S1 0.4 nozzle
     petg: Anycubic PETG @Anycubic Kobra S1 0.4 nozzle
