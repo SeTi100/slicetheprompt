@@ -160,9 +160,10 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
   den S1 Startwerte: bei Passungen darauf hinweisen und eine Schablone vorschlagen.
 - Gesliced wird mit OrcaSlicer (ab 2.5; Einrichtung und Test: `uv run slicetheprompt setup --drucker kobra-s1`).
   `fein` und `grob` sind aus dem 0.20-Profil abgeleitet. Angenommen ist die strukturierte PEI-Platte.
-- Status, ACE-Abfrage und Druckstart gehen noch nicht: `slice` liefert nur die Datei und keinen Token. Farben werden
-  der Reihe nach auf T1A–T1D verteilt, feste Plätze mit `filament: {name: T1A, schrift: T1C}`. Dem Nutzer
-  zeigen, welches Filament auf welchem Platz liegen muss. `cfs_status` und `printer_status` gehören zum Hi.
+- Lesen geht im LAN-Modus: `printer_status(drucker="kobra-s1")`, `cfs_status(drucker="kobra-s1")` (ACE-Plätze
+  T1A–T1D und externe Spule `EXT`). `slice` wählt daraus die Spule; fest mit `filament: T1C` oder `filament: EXT`.
+  Ist der Drucker nicht erreichbar, werden Farben der Reihe nach verteilt: dem Nutzer zeigen, was wo liegen muss.
+- Druckstart geht noch nicht: `slice` liefert nur die Datei und keinen Token. Ohne `drucker` ist immer der Hi gemeint.
 
 ## Mehrfarbig
 - model.py definiert `bodies = {"name": Körper, …}` statt `part`. Körper dürfen sich **nicht

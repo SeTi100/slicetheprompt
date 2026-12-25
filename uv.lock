@@ -2891,6 +2891,7 @@ source = { editable = "." }
 dependencies = [
     { name = "build123d", version = "0.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "build123d", version = "0.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "cryptography" },
     { name = "manifold3d" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -2910,6 +2911,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "build123d", specifier = ">=0.9" },
+    { name = "cryptography", specifier = ">=42" },
     { name = "manifold3d", specifier = ">=3.0" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", specifier = ">=1.9" },

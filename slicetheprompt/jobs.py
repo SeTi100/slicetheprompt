@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import cfs as cfsmod
+from .anycubic import KobraLan
 from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
 from .pipeline import body_names, body_slug, load_spec, render
@@ -94,8 +95,43 @@ def _plan_ohne_abfrage(names: list[str], want: dict, prof_want: dict, material: 
                      "color": f"#{farbe}" if farbe else None, "color_name": want[n] if farbe else None,
                      "code": None, "remain_pct": None, "profile": prof})
     belegt = {p["slot"]: f"{p['slot']} = {p['type']}" + (f" {p['color_name']}" if p["color_name"] else "") for p in plan}
-    return plan, ["Belegung des ACE wird nicht abgefragt. Vor dem Druck selbst prüfen: "
+    return plan, ["Belegung der Spulen ist nicht bekannt. Vor dem Druck selbst prüfen: "
                   + ", ".join(belegt[k] for k in sorted(belegt)) + "."]
+
+
+def _plan_kobra(names: list[str], want: dict, prof_want: dict, material: str, cfg: dict, catalog: dict,
+                default_by_type: dict, state: dict) -> tuple[list[dict], list[str]]:
+    """Spulen für den Kobra S1: aus dem ACE, sonst von der externen Spule, sonst ohne Abfrage verteilen."""
+    def eintrag(n: str, s: dict, tool: int) -> dict:
+        return {"body": n, "slot": s["slot"], "tool": tool,
+                **{k: s.get(k) for k in ("type", "color", "color_name", "code", "remain_pct")},
+                "profile": prof_want[n] or default_by_type.get((s["type"] or "").lower()) or default_by_type.get(material)}
+
+    ext = state.get("external")
+    will_ext = [isinstance(want[n], str) and want[n].strip().upper() == "EXT" for n in names]
+    im_ace = any(s["loaded"] for s in state["slots"])
+    if any(will_ext) or (ext and not im_ace):
+        if any(will_ext) and not all(will_ext):
+            raise LookupError("Externe Spule (EXT) und ACE lassen sich in einem Druck nicht mischen")
+        if not ext:
+            raise LookupError("Drucker meldet keine externe Spule: " + (state.get("error") or "am Drucker Material setzen"))
+        if not all(will_ext) and len({w for w in want.values() if w}) > 1:
+            raise LookupError("Im ACE ist nichts geladen und die externe Spule hat nur eine Farbe – mehrfarbig geht so nicht")
+        if (ext["type"] or "").lower() != material:
+            raise LookupError(f"Externe Spule ist {ext['type']}, gewünscht ist {material.upper()}")
+        return [eintrag(n, ext, 0) for n in names], ["Druck von der externen Spule, ohne ACE."]
+    if im_ace:
+        plan = []
+        for n in names:
+            w = want[n]
+            fest = isinstance(w, str) and re.fullmatch(r"T\d+[A-Z]", w.strip(), re.I)
+            s = cfsmod.choose_slot(w, None if fest else material, state)
+            plan.append(eintrag(n, s, s["tool"]))
+        return plan, []
+    plan, notes = _plan_ohne_abfrage(names, want, prof_want, material, cfg, catalog, default_by_type)
+    if state.get("error"):
+        notes.append(state["error"])
+    return plan, notes
 
 
 def plan_filaments(project: str, material: str | None = None, filament=None, profile=None) -> dict:
@@ -114,11 +150,17 @@ def plan_filaments(project: str, material: str | None = None, filament=None, pro
     default_by_type = {k: v for k, v in (s.get("filament") or {}).items()}
 
     if cfg["drucker"] != STANDARD_DRUCKER:
-        plan, notes = _plan_ohne_abfrage(names, want, prof_want, material, cfg, catalog, default_by_type)
+        state = {"connected": False, "slots": []}
+        if cfg["printer"].get("host"):
+            try:
+                state = KobraLan(drucker=cfg["drucker"]).ace()
+            except PrinterError as exc:
+                state["error"] = str(exc)
+        plan, notes = _plan_kobra(names, want, prof_want, material, cfg, catalog, default_by_type, state)
         if len({p["type"] for p in plan}) > 1:
             notes.append("Materialmix – Haftung zwischen den Materialien ist schlecht.")
         return {"project": d.name, "drucker": cfg["drucker"], "material": material, "multicolor": names != ["_teil"],
-                "plan": plan, "notes": notes, "cfs": {"connected": False, "slots": []}}
+                "plan": plan, "notes": notes, "cfs": state}
 
     notes = []
     try:

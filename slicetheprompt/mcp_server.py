@@ -24,6 +24,7 @@ except Exception:  # mcp 2.x
 from . import calibration, jobs, pipeline
 from .config import list_printers, load_config
 from .moonraker import Moonraker
+from .printers import spools, status
 
 INSTRUCTIONS = """\
 slicetheprompt erzeugt druckfertige Teile für den Creality Hi Combo (0,4-mm-Düse, PLA/PETG).
@@ -177,15 +178,15 @@ def render_views(project: str, which: str = "print") -> dict:
 
 
 @server.tool()
-def cfs_status() -> dict:
-    """Spulen im CFS: Platz (T1A…T4D), Werkzeug im G-Code (T0…), Material, Farbe, Restmenge %,
+def cfs_status(drucker: str = "") -> dict:
+    """drucker='kobra-s1' zeigt die Plätze im ACE (T1A–T1D) und die externe Spule (EXT). Spulen im CFS: Platz (T1A…T4D), Werkzeug im G-Code (T0…), Material, Farbe, Restmenge %,
     plus passendes Creality-Print-Profil. Vor jeder Filamentwahl aufrufen."""
     def _c():
         from . import cfs as cfsmod
         from .slicer import slicer_cfg
-        st = Moonraker().cfs()
+        st = spools(drucker or None)
         try:
-            s = slicer_cfg()
+            s = slicer_cfg(drucker=drucker or None)
         except Exception:
             s = {}
         for sl in st["slots"]:
@@ -237,9 +238,9 @@ def slice_gcode(project: str, material: str = "", quality: str = "", filament: s
 
 
 @server.tool()
-def printer_status() -> dict:
-    """Zustand des Druckers: state, Fortschritt %, Restzeit, Düse/Bett °C."""
-    return _safe(lambda: Moonraker().status())
+def printer_status(drucker: str = "") -> dict:
+    """drucker: 'hi' (Standard) oder 'kobra-s1'. Zustand des Druckers: state, Fortschritt %, Restzeit, Düse/Bett °C."""
+    return _safe(status, drucker or None)
 
 
 @server.tool()

@@ -230,11 +230,13 @@ def main(argv=None) -> int:
     s.add_argument("project")
     s.add_argument("--filament")
     s.add_argument("--profile")
-    sub.add_parser("cfs", help="Spulen im CFS anzeigen")
+    s = sub.add_parser("cfs", help="Spulen im CFS bzw. ACE anzeigen")
+    s.add_argument("--drucker", default=None)
     s = sub.add_parser("filaments", help="Filamentprofile eines Druckers auflisten")
     s.add_argument("--type")
     s.add_argument("--drucker", default=None)
-    sub.add_parser("status")
+    s = sub.add_parser("status")
+    s.add_argument("--drucker", default=None, help="hi (Standard) oder kobra-s1")
     sub.add_parser("details", help="Weitere Druckerinfos: Sensoren, Lüfter, Statistik, Kamera, System")
     s = sub.add_parser("kosten", help="Druckkosten des zuletzt gesliceten G-Codes")
     s.add_argument("project")
@@ -368,10 +370,13 @@ def main(argv=None) -> int:
             r.pop("cfs", None)
             _out(r)
         elif a.cmd == "cfs":
-            st = Moonraker().cfs()
+            from .printers import spools
+            st = spools(a.drucker)
             for sl in st["slots"]:
                 print(f"{sl['slot']}  T{sl['tool']}  " + (f"{sl['type']:5s} {sl['color']} {sl['color_name']:8s} "
                       f"{sl['remain_pct']} %  Code {sl['code']}" if sl["loaded"] else "leer"))
+            if (ext := st.get("external")) and "color_name" in ext:
+                print(f"EXT  –   {ext['type']} {ext['color']} {ext['color_name']}")
             if not st["map_identity"]:
                 print("Hinweis: Platzzuordnung (map) ist umgestellt")
         elif a.cmd == "filaments":
@@ -379,7 +384,8 @@ def main(argv=None) -> int:
             for f in filament_catalog(a.type, a.drucker):
                 print(f"{f['type']:6s} {f['filament_id']:7s} {f['name']}")
         elif a.cmd == "status":
-            _out(Moonraker().status())
+            from .printers import status
+            _out(status(a.drucker))
         elif a.cmd == "details":
             _out(Moonraker().details())
         elif a.cmd == "kosten":

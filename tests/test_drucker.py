@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from slicetheprompt import calibration, config, jobs, pipeline, slicer  # noqa: E402
+from slicetheprompt.moonraker import PrinterOffline  # noqa: E402
 
 S1 = "Anycubic Kobra S1 0.4 nozzle"
 
@@ -37,7 +38,7 @@ def test_hi_unchanged():
 def test_s1_inherits_nothing_measured():
     s1 = config.load_config("kobra-s1")
     assert s1["printer"]["bed"] == {"x": 250, "y": 250, "z": 250}
-    assert "host" not in s1["printer"] and "api_key" not in s1["printer"]
+    assert s1["printer"].get("host") != config.load_config()["printer"]["host"] and "api_key" not in s1["printer"]
     start = config._read_yaml(config.PRINTER_YAML)["materials"]["pla"]
     cal = config._read_yaml(config.calibration_yaml("kobra-s1")).get("materials", {}).get("pla", {})
     assert s1["materials"]["pla"] == {**start, **cal}       # nie die Messwerte des Hi
@@ -122,7 +123,8 @@ def test_project_uses_its_printer():
     """Bauen, prüfen, Drucker wechseln: S1-Toleranzen und S1-Bett, kein Slicen mit altem Build, kein Druckstart."""
     with tempfile.TemporaryDirectory() as td:
         a, b = _projects(td)
-        with a, b, patch.object(jobs, "Moonraker", side_effect=AssertionError("Hi darf nicht gefragt werden")):
+        with a, b, patch.object(jobs, "Moonraker", side_effect=AssertionError("Hi darf nicht gefragt werden")), \
+                patch.object(jobs, "KobraLan", side_effect=PrinterOffline("Test")):
             p = pipeline.new_project("s1-teil", drucker="kobra-s1")
             d = Path(p["path"])
             m = (d / "model.py").read_text(encoding="utf-8")
@@ -163,7 +165,8 @@ def test_real_slices():
         ziel = lambda drucker=None: yml if drucker == "kobra-s1" else echt(drucker)   # noqa: E731
         with a, b, patch.object(config, "slicer_yaml", ziel), patch.object(slicer, "slicer_yaml", ziel), \
                 patch.dict(os.environ, {"SLICETHEPROMPT_ORCA_EXE": _orca()}), \
-                patch.object(jobs, "Moonraker", side_effect=AssertionError("Hi darf nicht gefragt werden")):
+                patch.object(jobs, "Moonraker", side_effect=AssertionError("Hi darf nicht gefragt werden")), \
+                patch.object(jobs, "KobraLan", side_effect=PrinterOffline("Test")):
             eins = Path(pipeline.new_project("eins", "petg", drucker="kobra-s1")["path"])
             pipeline.run_all(eins.name, also_assembly="none")
             r = jobs.slice_project(eins.name, quality="grob", filament="T1C")
