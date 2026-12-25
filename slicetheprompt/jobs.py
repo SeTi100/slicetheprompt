@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import cfs as cfsmod
-from .config import STATE_DIR, load_config, material_cfg, project_dir
+from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
 from .pipeline import body_names, body_slug, load_spec, render
 from .slicer import filament_file, gcode_info, gcode_safety, slice_model
@@ -53,10 +53,55 @@ def _per_body(value, names: list[str]) -> dict:
     return {n: value for n in names}
 
 
+def _plan_ohne_abfrage(names: list[str], want: dict, prof_want: dict, material: str, cfg: dict,
+                       catalog: dict, default_by_type: dict) -> tuple[list[dict], list[str]]:
+    """Werkzeuge verteilen, wenn die Belegung des Druckers nicht abgefragt werden kann (Kobra S1 mit ACE).
+    Platzangaben (T1A–T1D) gelten, Farben bekommen der Reihe nach freie Plätze; gleicher Wunsch = gleicher Platz."""
+    platz = [f"T1{b}" for b in "ABCD"][:cfg["printer"].get("werkzeuge", 4)]
+    keys = {}
+    for n in names:
+        w = want[n].strip() if isinstance(want[n], str) else want[n]
+        if w and not isinstance(w, str):
+            raise LookupError(f"Filament für '{n}' nicht lesbar: {w!r}")
+        if w and re.fullmatch(r"T\d+[A-Z]", w, re.I):
+            if w.upper() not in platz:
+                raise LookupError(f"Platz {w.upper()} gibt es am {cfg['printer']['name']} nicht "
+                                  f"(vorhanden: {', '.join(platz)})")
+            keys[n] = (w.upper(), None)
+        elif w:
+            farbe = cfsmod.COLOR_NAMES.get(w.lower()) or cfsmod._hex(w)
+            if not farbe:
+                raise LookupError(f"'{w}' ist weder Platz (z. B. T1C) noch bekannte Farbe")
+            keys[n] = (None, (farbe, prof_want[n]))
+        else:
+            keys[n] = (None, (None, prof_want[n]))
+    frei = [p for p in platz if p not in {k[0] for k in keys.values()}]
+    tool_of = {}
+    plan = []
+    for n in names:
+        slot, wunsch = keys[n]
+        if not slot:
+            if wunsch not in tool_of:
+                if not frei:
+                    raise LookupError(f"Mehr als {len(platz)} verschiedene Filamente – der {cfg['printer']['name']} hat "
+                                      f"{len(platz)} Plätze")
+                tool_of[wunsch] = frei.pop(0)
+            slot = tool_of[wunsch]
+        prof = prof_want[n] or default_by_type.get(material)
+        farbe = wunsch[0] if wunsch else None
+        plan.append({"body": n, "slot": slot, "tool": platz.index(slot),
+                     "type": (catalog.get(prof) or {}).get("type") or material.upper(),
+                     "color": f"#{farbe}" if farbe else None, "color_name": want[n] if farbe else None,
+                     "code": None, "remain_pct": None, "profile": prof})
+    belegt = {p["slot"]: f"{p['slot']} = {p['type']}" + (f" {p['color_name']}" if p["color_name"] else "") for p in plan}
+    return plan, ["Belegung des ACE wird nicht abgefragt. Vor dem Druck selbst prüfen: "
+                  + ", ".join(belegt[k] for k in sorted(belegt)) + "."]
+
+
 def plan_filaments(project: str, material: str | None = None, filament=None, profile=None) -> dict:
     """Spulen und Profile für ein Projekt bestimmen (ohne zu slicen)."""
-    cfg = load_config()
     d = project_dir(project)
+    cfg = load_config(project_printer(d))
     spec = load_spec(d)
     material = (material or spec.get("material") or cfg.get("default_material", "pla")).lower()
     material_cfg(cfg, material)
@@ -64,9 +109,16 @@ def plan_filaments(project: str, material: str | None = None, filament=None, pro
     want = _per_body(filament if filament is not None else spec.get("filament"), names)
     prof_want = _per_body(profile if profile is not None else spec.get("filament_profile"), names)
     from .slicer import slicer_cfg
-    s = slicer_cfg()
+    s = slicer_cfg(drucker=cfg["drucker"])
     catalog = s.get("catalog") or {}
     default_by_type = {k: v for k, v in (s.get("filament") or {}).items()}
+
+    if cfg["drucker"] != STANDARD_DRUCKER:
+        plan, notes = _plan_ohne_abfrage(names, want, prof_want, material, cfg, catalog, default_by_type)
+        if len({p["type"] for p in plan}) > 1:
+            notes.append("Materialmix – Haftung zwischen den Materialien ist schlecht.")
+        return {"project": d.name, "drucker": cfg["drucker"], "material": material, "multicolor": names != ["_teil"],
+                "plan": plan, "notes": notes, "cfs": {"connected": False, "slots": []}}
 
     notes = []
     try:
@@ -99,21 +151,31 @@ def plan_filaments(project: str, material: str | None = None, filament=None, pro
     for p in plan:
         if p["remain_pct"] is not None and p["remain_pct"] < 15:
             notes.append(f"Spule {p['slot']} ist fast leer ({p['remain_pct']} %).")
-    return {"project": d.name, "material": material, "multicolor": names != ["_teil"], "plan": plan,
+    return {"project": d.name, "drucker": cfg["drucker"], "material": material, "multicolor": names != ["_teil"], "plan": plan,
             "notes": notes, "cfs": state}
+
+
+def _gebaut_fuer(d: Path) -> set[str]:
+    """Drucker, für die Modell und Drucklage zuletzt erzeugt wurden (ältere Projekte ohne Angabe: Hi)."""
+    return {json.loads(p.read_text(encoding="utf-8")).get("drucker") or STANDARD_DRUCKER
+            for p in (d / "out" / "build.json", d / "out" / "print.json") if p.exists()} or {STANDARD_DRUCKER}
 
 
 def slice_project(project: str, material: str | None = None, quality: str | None = None,
                   filament=None, profile=None) -> dict:
-    cfg = load_config()
     d = project_dir(project)
+    drucker = project_printer(d)
+    cfg = load_config(drucker)
     spec = load_spec(d)
     quality = (quality or spec.get("qualitaet") or "standard").lower()
     report_p = d / "out" / "report.json"
-    if not report_p.exists():
+    if not report_p.exists() or _gebaut_fuer(d) != {drucker}:
         from . import import3mf, mesh_edit
         if import3mf.project_kind(d) == "import":
             mesh_edit.prepare_import(project)
+        elif report_p.exists():
+            raise RuntimeError(f"Teil wurde nicht für '{drucker}' gebaut (Drucker in spec.yaml geändert) – erst neu "
+                               "prüfen (build_and_check), damit Toleranzen und Lage stimmen")
         else:
             raise RuntimeError("Erst prüfen (build_and_check), dann slicen")
     report = json.loads(report_p.read_text(encoding="utf-8"))
@@ -133,7 +195,7 @@ def slice_project(project: str, material: str | None = None, quality: str | None
 
     # Filamentliste positionsgenau: Position i = Werkzeug T(i-1); Lücken mit dem ersten Profil füllen
     max_tool = max(p["tool"] for p in plan)
-    by_tool = {p["tool"]: filament_file(p["profile"], p["color"], work) for p in plan}
+    by_tool = {p["tool"]: filament_file(p["profile"], p["color"], work, drucker) for p in plan}
     filler = by_tool[plan[0]["tool"]]
     fil_files = [by_tool.get(t, filler) for t in range(max_tool + 1)]
 
@@ -141,13 +203,14 @@ def slice_project(project: str, material: str | None = None, quality: str | None
         bodies = [(p["body"], read_stl(d / "out" / f"print_{body_slug(p['body'])}.stl"), p["tool"] + 1)
                   for p in plan]
         model = write_multipart_3mf(work / f"{d.name}.3mf", bodies, object_name=d.name, settings=je_koerper)
-        res = slice_model(model, fil_files, quality, outdir=work)
+        res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker)
     else:
         res = slice_model(d / "out" / "print.stl", fil_files, quality, filament_ids=[plan[0]["tool"] + 1],
-                          outdir=work)
+                          outdir=work, drucker=drucker)
 
     tag = "_".join(sorted({p["type"].lower() for p in plan}))
-    final = d / "out" / f"{d.name}_{tag}_{quality}.gcode"
+    fuer = "" if drucker == STANDARD_DRUCKER else f"_{drucker}"
+    final = d / "out" / f"{d.name}_{tag}_{quality}{fuer}.gcode"
     shutil.copyfile(res["gcode"], final)
     info = gcode_info(final)
     expected = {p["tool"]: p["type"] for p in plan}
@@ -161,17 +224,19 @@ def slice_project(project: str, material: str | None = None, quality: str | None
         except Exception:
             pass
 
+    # Ohne Netzverbindung zum Drucker gibt es nichts zu starten, also auch keinen Freigabe-Token
+    nur_datei = cfg["printer"].get("verbindung") == "datei"
     token = None
-    if not problems:
+    if not problems and not nur_datei:
         token = secrets.token_hex(3)
         ap = _load()
         ap[token] = {"gcode": str(final), "sha256": _sha(final), "created": time.time(), "project": d.name,
-                     "quality": quality, "used": False,
+                     "drucker": drucker, "quality": quality, "used": False,
                      "slots": [{k: p[k] for k in ("body", "slot", "tool", "type", "code", "color")} for p in plan]}
         _save(ap)
     slots = [{"body": p["body"], "slot": p["slot"], "tool": p["tool"], "type": p["type"], "code": p["code"],
               "color": p["color"], "profile": p["profile"]} for p in plan]
-    (d / "out" / "slice.json").write_text(json.dumps({"gcode": str(final), "material": fp["material"],
+    (d / "out" / "slice.json").write_text(json.dumps({"gcode": str(final), "drucker": drucker, "material": fp["material"],
                                                       "quality": quality, "slots": slots, "created": time.time()},
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
     try:
@@ -180,7 +245,7 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     except Exception as exc:  # Kosten sind Zusatzinfo, dürfen das Slicen nie scheitern lassen
         kosten = {"fehler": str(exc)}
     return {
-        "gcode": str(final), "quality": quality,
+        "gcode": str(final), "drucker": cfg["printer"]["name"], "quality": quality,
         "filamente": [{"körper": (p["body"] if fp["multicolor"] else None), "spule": p["slot"],
                        "werkzeug": f"T{p['tool']}", "material": p["type"],
                        "farbe": f"{p['color_name']} {p['color']}" if p["color"] else None,
@@ -192,7 +257,9 @@ def slice_project(project: str, material: str | None = None, quality: str | None
         "approval_token": token, "png": str(d / "out" / "render.png"),
         "slicer_dropped_options": res.get("dropped_options"),
         "kosten": kosten,
-        "hinweis": "Erst nach ausdrücklichem 'drucken' des Nutzers upload_and_print mit diesem Token aufrufen.",
+        "hinweis": f"Nur Datei: slicetheprompt kann den {cfg['printer']['name']} noch nicht ansprechen. Den G-Code selbst "
+                   "auf den Drucker bringen und dort starten." if nur_datei else
+                   "Erst nach ausdrücklichem 'drucken' des Nutzers upload_and_print mit diesem Token aufrufen.",
     }
 
 
@@ -233,6 +300,8 @@ def print_gcode(token: str) -> dict:
     gcode = Path(entry["gcode"])
     if not gcode.exists() or _sha(gcode) != entry["sha256"]:
         raise PermissionError("G-Code wurde nach dem Slicen verändert – erneut slicen")
+    if entry.get("drucker", STANDARD_DRUCKER) != STANDARD_DRUCKER:
+        raise PermissionError(f"G-Code ist für '{entry['drucker']}' – slicetheprompt kann nur den Hi starten")
     cfg = load_config()
     expected = {s["tool"]: s["type"] for s in entry.get("slots", [])} or None
     problems = gcode_safety(gcode_info(gcode), cfg, None, expected_tools=expected)

@@ -1,4 +1,9 @@
-"""Konfiguration: config/printer.yaml (von Hand), config/calibration.yaml und config/slicer.yaml (generiert)."""
+"""Konfiguration: config/printer.yaml (von Hand), config/calibration.yaml und config/slicer.yaml (generiert).
+
+Diese drei Dateien gehören zum Standarddrucker (Creality Hi). Weitere Drucker liegen unter
+config/drucker/<name>/ (drucker.yaml, kalibrierung.yaml); welcher gilt, steht je Projekt in
+spec.yaml → drucker.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,8 @@ STATE_DIR = ROOT / ".slicetheprompt"
 PRINTER_YAML = CONFIG_DIR / "printer.yaml"
 CALIBRATION_YAML = CONFIG_DIR / "calibration.yaml"
 SLICER_YAML = CONFIG_DIR / "slicer.yaml"
+DRUCKER_DIR = CONFIG_DIR / "drucker"
+STANDARD_DRUCKER = "hi"
 
 _YAML_CACHE_LOCK = threading.Lock()
 _YAML_CACHE: dict[str, tuple[int, int, dict]] = {}
@@ -53,14 +60,50 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load_config() -> dict[str, Any]:
-    """printer.yaml, überlagert von calibration.yaml; slicer.yaml unter 'slicer'."""
+def list_printers() -> list[str]:
+    """Namen aller eingerichteten Drucker, Standarddrucker zuerst."""
+    return [STANDARD_DRUCKER, *sorted(p.parent.name for p in DRUCKER_DIR.glob("*/drucker.yaml"))]
+
+
+def printer_id(drucker: str | None) -> str:
+    """Druckername prüfen; leer = Standarddrucker."""
+    name = str(drucker or STANDARD_DRUCKER).strip().lower()
+    if name not in list_printers():
+        raise ValueError(f"Unbekannter Drucker '{drucker}'. Erlaubt: {', '.join(list_printers())}")
+    return name
+
+
+def calibration_yaml(drucker: str | None = None) -> Path:
+    name = printer_id(drucker)
+    return CALIBRATION_YAML if name == STANDARD_DRUCKER else DRUCKER_DIR / name / "kalibrierung.yaml"
+
+
+def slicer_yaml(drucker: str | None = None) -> Path:
+    name = printer_id(drucker)
+    return SLICER_YAML if name == STANDARD_DRUCKER else CONFIG_DIR / "slicer" / name / "slicer.yaml"
+
+
+def load_config(drucker: str | None = None) -> dict[str, Any]:
+    """printer.yaml, überlagert von der Kalibrierung; slicer.yaml unter 'slicer'.
+    Bei einem weiteren Drucker zusätzlich überlagert von config/drucker/<name>/drucker.yaml."""
+    name = printer_id(drucker)
     cfg = _read_yaml(PRINTER_YAML)
-    cal = _read_yaml(CALIBRATION_YAML)
+    if name != STANDARD_DRUCKER:
+        over = _read_yaml(DRUCKER_DIR / name / "drucker.yaml")
+        for k in ("printer", "limits"):        # nie Adresse, Bauraum oder Grenzen des anderen Druckers erben
+            cfg.pop(k, None)
+        cfg = _deep_merge(cfg, over)
+    cal = _read_yaml(calibration_yaml(name))
     if cal.get("materials"):
         cfg = _deep_merge(cfg, {"materials": cal["materials"]})
-    cfg["slicer"] = _read_yaml(SLICER_YAML)
+    cfg["slicer"] = _read_yaml(slicer_yaml(name))
+    cfg["drucker"] = name
     return cfg
+
+
+def project_printer(d: Path) -> str:
+    """Drucker eines Projekts aus spec.yaml → drucker (leer oder keine spec.yaml = Standarddrucker)."""
+    return printer_id(_read_yaml(d / "spec.yaml").get("drucker"))
 
 
 def material_cfg(cfg: dict, material: str | None) -> dict:

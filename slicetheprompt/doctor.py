@@ -5,10 +5,11 @@ from __future__ import annotations
 import platform
 import sys
 
-from .config import ROOT, load_config
+from .config import ROOT, STANDARD_DRUCKER, list_printers, load_config
 
 
 def run_doctor(fix: bool = True) -> dict:
+    from .slicer import _slicer_ok
     out: dict = {"ok": True, "root": str(ROOT), "python": sys.version.split()[0],
                  "system": f"{platform.system()} {platform.release()}"}
     cfg = load_config()
@@ -35,7 +36,7 @@ def run_doctor(fix: bool = True) -> dict:
 
     # Slicer (richtet sich bei Bedarf selbst ein)
     try:
-        from .slicer import _slicer_ok, slicer_cfg
+        from .slicer import slicer_cfg
         s = slicer_cfg(auto=fix)
         if not _slicer_ok(s):
             raise RuntimeError("nicht eingerichtet")
@@ -47,6 +48,15 @@ def run_doctor(fix: bool = True) -> dict:
         out["slicer"] = {"ok": False, "error": str(exc),
                          "hint": "Creality Print installieren ('winget install -e --id Creality.CrealityPrint' "
                                  "oder setup.ps1) bzw. Pfad mit 'uv run slicetheprompt setup --exe …' angeben"}
+
+    # Weitere Drucker: nur Auskunft, ohne Einfluss auf `ok` (eingerichtet wird beim ersten Slicen)
+    for name in list_printers():
+        if name == STANDARD_DRUCKER:
+            continue
+        s = load_config(name)["slicer"]
+        out.setdefault("weitere_drucker", {})[name] = (
+            {"slicer": "eingerichtet", "exe": s.get("exe")} if s and _slicer_ok(s) else
+            {"slicer": "noch nicht eingerichtet", "hint": f"uv run slicetheprompt setup --drucker {name}"})
 
     # CAD
     try:

@@ -1,6 +1,8 @@
 """Slicen mit der Kommandozeile von Creality Print oder OrcaSlicer.
 
-Beide nutzen dieselbe Engine und dasselbe Profilformat (JSON mit 'inherits'-Ketten).
+Beide nutzen dieselbe Engine und dasselbe Profilformat (JSON mit 'inherits'-Ketten; OrcaSlicer
+liefert es ab 2.5 gepackt als .opc). Welches Programm und welche Profile gelten, hängt vom Drucker ab
+(config.load_config(drucker)): Hi → Creality Print, weitere Drucker → config/drucker/<name>/drucker.yaml.
 setup_slicer() sucht das Programm, löst die Profile für den Hi mit 0,4-mm-Düse auf
 ("flatten") und legt sie unter config/slicer/ ab; slice() ruft dann nur noch die CLI auf.
 """
@@ -12,11 +14,12 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from .config import CONFIG_DIR, SLICER_YAML, load_config, write_yaml
+from .config import CONFIG_DIR, STANDARD_DRUCKER, load_config, printer_id, slicer_yaml, write_yaml
 
 PROFILE_DIR = CONFIG_DIR / "slicer"
 QUALITY_LAYER = {"fein": 0.12, "standard": 0.20, "grob": 0.28}
@@ -227,6 +230,37 @@ def select_profiles(idx: dict) -> dict:
 
 
 
+def index_vendor(exe: str, vendor: str, machine: str) -> dict[str, dict]:
+    """Profile eines Herstellers aus der OrcaSlicer-Installation, nur die zum Drucker `machine` passenden.
+    Ab OrcaSlicer 2.5 aus <Hersteller>.opc, davor aus den JSON-Dateien im Ordner <Hersteller>."""
+    roots = [r for r in profile_roots(exe) if r.name == "profiles"]
+    for root in roots:
+        opc = root / f"{vendor}.opc"
+        if not opc.exists():
+            continue
+        from .orca_opc import OpcFile
+        f = OpcFile(opc)
+        idx = {}
+        for typ in ("machine", "process", "filament"):
+            for n in f.names(typ):
+                if n == machine or n.endswith(f"@{machine}"):
+                    idx[n] = {"path": str(opc), "type": typ, "data": f.preset(typ, n), "user": False}
+        return idx
+    return index_profiles([d for r in roots for d in (r / vendor, r / "OrcaFilamentLibrary") if d.exists()])
+
+
+def select_named(wahl: dict, idx: dict) -> dict:
+    """Profile nach den genauen Namen aus drucker.yaml → slicer_auswahl nehmen."""
+    names = [wahl["machine"], wahl["process"], *wahl["filament"].values()]
+    missing = [n for n in names if n not in idx]
+    if missing:
+        raise RuntimeError(f"Profile nicht in der Slicer-Installation gefunden: {', '.join(missing)}. "
+                           "OrcaSlicer 2.5 oder neuer installieren.")
+    return {"machine": wahl["machine"], "machine_system": wahl["machine"],
+            "process": {q: wahl["process"] for q in wahl["schichthoehen"]},
+            "filament": dict(wahl["filament"]), "alternatives": {}}
+
+
 def _dump_profile(data: dict, name: str, kind: str, path: Path, machine_system: str) -> str:
     """Aufgelöstes Profil schreiben. Creality Print 7 prüft beim CLI-Slicen, dass die
     compatible_printers des Prozessprofils den Systemnamen des Druckers enthalten; der Systemname
@@ -252,15 +286,24 @@ def _dump_profile(data: dict, name: str, kind: str, path: Path, machine_system: 
     return str(path)
 
 
-def write_flat_profiles(sel: dict, idx: dict) -> dict:
-    """Aufgelöste Profile nach config/slicer/*.json schreiben."""
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+def write_flat_profiles(sel: dict, idx: dict, pdir: Path = PROFILE_DIR, wahl: dict | None = None) -> dict:
+    """Aufgelöste Profile nach config/slicer/*.json schreiben (weitere Drucker: config/slicer/<name>/).
+    wahl: slicer_auswahl des Druckers – Schichthöhe je Qualität und feste Zusatzwerte für den Prozess."""
+    pdir.mkdir(parents=True, exist_ok=True)
+
+    def process(q: str, n: str) -> dict:
+        data = flatten(n, idx)
+        if wahl:
+            data.update({k: str(v) for k, v in (wahl.get("process_zusatz") or {}).items()})
+            data["layer_height"] = str(wahl["schichthoehen"][q])
+        return data
+
     ms = sel.get("machine_system") or sel["machine"]
     files = {"machine": _dump_profile(flatten(sel["machine"], idx), sel["machine"], "machine",
-                                      PROFILE_DIR / "machine.json", ms)}
-    files["process"] = {q: _dump_profile(flatten(n, idx), n, "process", PROFILE_DIR / f"process_{q}.json", ms)
+                                      pdir / "machine.json", ms)}
+    files["process"] = {q: _dump_profile(process(q, n), n, "process", pdir / f"process_{q}.json", ms)
                         for q, n in sel["process"].items()}
-    files["filament"] = {m: _dump_profile(flatten(n, idx), n, "filament", PROFILE_DIR / f"filament_{m}.json", ms)
+    files["filament"] = {m: _dump_profile(flatten(n, idx), n, "filament", pdir / f"filament_{m}.json", ms)
                          for m, n in sel["filament"].items()}
     return files
 
@@ -269,12 +312,12 @@ def _safe_name(n: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", n)[:90]
 
 
-def write_filament_catalog(sel: dict, idx: dict) -> dict:
-    """Alle Filamentprofile, die zum Hi passen, auflösen → config/slicer/filaments/*.json + Katalog."""
+def write_filament_catalog(sel: dict, idx: dict, pdir: Path = PROFILE_DIR, drucker: str = STANDARD_DRUCKER) -> dict:
+    """Alle Filamentprofile, die zum Drucker passen, auflösen → config/slicer/filaments/*.json + Katalog."""
     machine = sel["machine"]
     machine_sys = sel.get("machine_system") or machine
     cat = {}
-    fdir = PROFILE_DIR / "filaments"
+    fdir = pdir / "filaments"
     for n, e in idx.items():
         if e["type"] != "filament":
             continue
@@ -283,7 +326,7 @@ def write_filament_catalog(sel: dict, idx: dict) -> dict:
         except Exception:
             continue
         cp = set(_as_list(f.get("compatible_printers")))
-        hi_named = re.search(r"(^|[^A-Za-z])Hi([^A-Za-z]|$)", n) is not None
+        hi_named = drucker == STANDARD_DRUCKER and re.search(r"(^|[^A-Za-z])Hi([^A-Za-z]|$)", n) is not None
         nozzle = re.search(r"(\d\.\d+)\s*nozzle", n)
         if nozzle and nozzle.group(1) != "0.4":
             continue                      # Profil für andere Düse
@@ -303,8 +346,9 @@ def probe_cli(exe: str, kind: str) -> dict:
     pre = ["--cli"] if kind == "crealityprint" else []
     kw = {"creationflags": 0x00000008} if IS_WIN else {}   # DETACHED_PROCESS: schreibt sonst direkt auf CONOUT$
     try:
-        p = subprocess.run([exe, *pre, "--help"], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, **kw)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:   # OrcaSlicer schreibt result.json hierhin
+            p = subprocess.run([exe, *pre, "--help"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=60, cwd=td, **kw)
         text = (p.stdout or "") + (p.stderr or "")
     except Exception as exc:
         return {"prefix": pre, "options": [], "help_error": str(exc)}
@@ -312,7 +356,34 @@ def probe_cli(exe: str, kind: str) -> dict:
     return {"prefix": pre, "options": opts, "help_head": text[:600]}
 
 
-def setup_slicer(exe: str | None = None, kind: str | None = None) -> dict:
+def _setup_named(exe: str | None, drucker: str) -> dict:
+    """Slicer für einen weiteren Drucker nach drucker.yaml → slicer_auswahl einrichten."""
+    wahl = load_config(drucker)["slicer_auswahl"]
+    if not exe:
+        cands = [c for c in find_slicers() if c["kind"] == wahl["programm"]]
+        if not cands:
+            raise RuntimeError(f"OrcaSlicer nicht gefunden (nötig für {drucker}). Installieren "
+                               "(github.com/OrcaSlicer/OrcaSlicer/releases) oder Pfad angeben: "
+                               f"uv run slicetheprompt setup --drucker {drucker} --exe …")
+        exe = cands[0]["exe"]
+    idx = index_vendor(exe, wahl["hersteller"], wahl["machine"])
+    sel = select_named(wahl, idx)
+    ziel = slicer_yaml(drucker)
+    data = {"kind": wahl["programm"], "exe": exe, "cli": probe_cli(exe, wahl["programm"]), "machine": sel["machine"],
+            "machine_system": sel["machine_system"], "process": sel["process"], "filament": sel["filament"],
+            "files": write_flat_profiles(sel, idx, ziel.parent, wahl),
+            "profile_roots": [str(r) for r in profile_roots(exe)], "auswahl": wahl,
+            "catalog": write_filament_catalog(sel, idx, ziel.parent, drucker)}
+    write_yaml(ziel, data, header=(
+        f"Von 'slicetheprompt setup --drucker {drucker}' erzeugt. Profile ändern: config/drucker/{drucker}/drucker.yaml\n"
+        "→ slicer_auswahl; danach wird diese Datei beim nächsten Slicen neu geschrieben."))
+    return data
+
+
+def setup_slicer(exe: str | None = None, kind: str | None = None, drucker: str | None = None) -> dict:
+    drucker = printer_id(drucker)
+    if drucker != STANDARD_DRUCKER:
+        return _setup_named(exe, drucker)
     if not exe:
         cands = find_slicers()
         if not cands:
@@ -329,7 +400,7 @@ def setup_slicer(exe: str | None = None, kind: str | None = None) -> dict:
             "machine_system": sel["machine_system"], "process": sel["process"],
             "filament": sel["filament"], "files": files, "alternatives": sel["alternatives"],
             "profile_roots": [str(r) for r in roots], "catalog": catalog}
-    write_yaml(SLICER_YAML, data, header=(
+    write_yaml(slicer_yaml(), data, header=(
         "Von 'slicetheprompt setup' erzeugt. Profile ändern: Namen unten anpassen und\n"
         "'slicetheprompt setup --keep-selection' ausführen (löst die Profile neu auf)."))
     return data
@@ -344,11 +415,11 @@ def reflatten_from_yaml() -> dict:
     s["files"] = write_flat_profiles(sel, idx)
     s["catalog"] = write_filament_catalog(sel, idx)
     s["cli"] = probe_cli(s["exe"], s.get("kind", "crealityprint"))
-    write_yaml(SLICER_YAML, s, header="Von 'slicetheprompt setup' erzeugt.")
+    write_yaml(slicer_yaml(), s, header="Von 'slicetheprompt setup' erzeugt.")
     return s
 
 
-_AUTO_SETUP_DONE = False
+_AUTO_SETUP_DONE: set[str] = set()
 
 
 def _slicer_ok(s: dict) -> bool:
@@ -361,34 +432,43 @@ def _slicer_ok(s: dict) -> bool:
         return False
 
 
-def slicer_cfg(auto: bool = True) -> dict:
+def slicer_cfg(auto: bool = True, drucker: str | None = None) -> dict:
     """Slicer-Konfiguration; fehlt sie oder stammt sie von einem anderen Rechner, wird sie
-    automatisch neu eingerichtet (Creality Print suchen, Hi-Profile auflösen). So reicht nach
+    automatisch neu eingerichtet (Slicer suchen, Profile des Druckers auflösen). So reicht nach
     einem frischen 'git clone' der erste Slice-Aufruf."""
-    global _AUTO_SETUP_DONE
-    s = load_config().get("slicer") or {}
-    if _slicer_ok(s) or not auto:
+    drucker = printer_id(drucker)
+    cfg = load_config(drucker)
+    s = cfg.get("slicer") or {}
+    aktuell = drucker == STANDARD_DRUCKER or s.get("auswahl") == cfg.get("slicer_auswahl")
+    if (_slicer_ok(s) and aktuell) or not auto:
         return s
-    if _AUTO_SETUP_DONE:
-        raise RuntimeError("Slicer-Einrichtung fehlgeschlagen – 'uv run slicetheprompt setup' ausführen und "
-                           "die Ausgabe prüfen")
-    _AUTO_SETUP_DONE = True
-    exe = os.environ.get("SLICETHEPROMPT_SLICER_EXE") or (s.get("exe") if s.get("exe") and Path(s["exe"]).exists()
-                                                    else None)
-    return setup_slicer(exe)
+    if drucker in _AUTO_SETUP_DONE:
+        raise RuntimeError("Slicer-Einrichtung fehlgeschlagen – 'uv run slicetheprompt setup"
+                           + ("" if drucker == STANDARD_DRUCKER else f" --drucker {drucker}")
+                           + "' ausführen und die Ausgabe prüfen")
+    _AUTO_SETUP_DONE.add(drucker)
+    exe = s.get("exe") if s.get("exe") and Path(s["exe"]).exists() else None
+    if drucker == STANDARD_DRUCKER:
+        exe = os.environ.get("SLICETHEPROMPT_SLICER_EXE") or exe
+    else:
+        exe = os.environ.get("SLICETHEPROMPT_ORCA_EXE") or exe
+    res = setup_slicer(exe, drucker=drucker)
+    _AUTO_SETUP_DONE.discard(drucker)
+    return res
 
 
-def filament_catalog(ftype: str | None = None) -> list[dict]:
-    cat = slicer_cfg().get("catalog") or {}
+def filament_catalog(ftype: str | None = None, drucker: str | None = None) -> list[dict]:
+    cat = slicer_cfg(drucker=drucker).get("catalog") or {}
     out = [{"name": n, **{k: v for k, v in e.items() if k != "file"}} for n, e in cat.items()]
     if ftype:
         out = [e for e in out if e["type"] == ftype.upper()]
     return out
 
 
-def filament_file(name: str, color: str | None = None, workdir: Path | None = None) -> str:
+def filament_file(name: str, color: str | None = None, workdir: Path | None = None,
+                  drucker: str | None = None) -> str:
     """Pfad zum aufgelösten Filamentprofil; mit Farbe als eigene Kopie (für G-Code-Kopf und Vorschau)."""
-    s = slicer_cfg()
+    s = slicer_cfg(drucker=drucker)
     cat = s.get("catalog") or {}
     if name in cat:
         src = Path(cat[name]["file"])
@@ -496,18 +576,18 @@ def build_project_settings(machine_file: str, process_file: str, filament_files:
 
 # ---------------------------------------------------------------- Slicen
 
-def _run(cmd: list[str], timeout: int):
+def _run(cmd: list[str], timeout: int, cwd: Path | None = None):
     kw = {"creationflags": 0x08000000} if IS_WIN else {}  # CREATE_NO_WINDOW
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, **kw)
+                          timeout=timeout, cwd=cwd, **kw)
 
 
 def slice_model(model: str | Path, filament_files: list[str], quality: str = "standard",
                 filament_ids: list[int] | None = None, outdir: str | Path | None = None,
-                timeout: int = 900) -> dict:
+                timeout: int = 900, drucker: str | None = None) -> dict:
     """Slicen mit der CLI. model: STL (einfarbig, filament_ids = [Werkzeug 1-basiert]) oder 3MF (mehrteilig).
-    filament_files: Profile positionsgenau, Position i = Werkzeug T(i-1) = CFS-Platz i."""
-    s = slicer_cfg()
+    filament_files: Profile positionsgenau, Position i = Werkzeug T(i-1) = CFS-/ACE-Platz i."""
+    s = slicer_cfg(drucker=drucker)
     quality = quality.lower()
     files = s["files"]
     if quality not in files["process"]:
@@ -560,7 +640,8 @@ def slice_model(model: str | Path, filament_files: list[str], quality: str = "st
                 cmd.append(v)
         cmd.append(str(model))
         try:
-            proc = _run(cmd, timeout)
+            # OrcaSlicer legt result.json und Protokolle im Arbeitsordner ab
+            proc = _run(cmd, timeout, outdir if kind == "orca" else None)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"Slicer nach {timeout} s abgebrochen")
         bad = re.findall(r"(?:Invalid|Unknown|unrecognized) option:?\s*--?([A-Za-z0-9_-]+)",
@@ -596,13 +677,13 @@ def slice_model(model: str | Path, filament_files: list[str], quality: str = "st
 
 
 def slice_stl(stl: str | Path, material: str, quality: str = "standard", outdir: str | Path | None = None,
-              timeout: int = 900) -> dict:
+              timeout: int = 900, drucker: str | None = None) -> dict:
     """Einfacher Fall (Setup-Test): ein STL mit dem Standardprofil des Materials auf Werkzeug 1."""
-    files = slicer_cfg()["files"]
+    files = slicer_cfg(drucker=drucker)["files"]
     if material.lower() not in files["filament"]:
         raise ValueError(f"Material '{material}' nicht verfügbar: {', '.join(files['filament'])}")
     return slice_model(stl, [files["filament"][material.lower()]], quality, filament_ids=[1], outdir=outdir,
-                       timeout=timeout)
+                       timeout=timeout, drucker=drucker)
 
 
 # ---------------------------------------------------------------- G-Code auswerten
@@ -623,7 +704,7 @@ _PATTERNS = {
     "filament_colour": [r";\s*filament_colour\s*=\s*(.+)"],
 }
 _TEMP = re.compile(r"^(M104|M109|M140|M190)\b[^;]*?\bS(\d+(?:\.\d+)?)", re.I)
-_MACRO = re.compile(r"\b(EXTRUDER_TEMP|BED_TEMP|NOZZLE_TEMP|HOTEND_TEMP)\s*=\s*(\d+(?:\.\d+)?)", re.I)
+_MACRO = re.compile(r"\b(EXTRUDER_?TEMP|BED_?TEMP|NOZZLE_?TEMP|HOTEND_?TEMP)\s*=\s*(\d+(?:\.\d+)?)", re.I)
 _TOOL = re.compile(r"^T(\d+)\s*(?:;.*)?$")
 _PATTERNS_COMPILED = {
     key: [re.compile(pat) for pat in pats]
@@ -687,7 +768,7 @@ def gcode_info(path: str | Path) -> dict:
                     max_bed = max(max_bed, v)
             for mm in _MACRO.finditer(line):
                 v = float(mm.group(2))
-                if mm.group(1).upper() == "BED_TEMP":
+                if mm.group(1).upper().startswith("BED"):
                     max_bed = max(max_bed, v)
                 else:
                     max_nozzle = max(max_nozzle, v)
@@ -737,11 +818,16 @@ def gcode_safety(info: dict, cfg: dict, material: str | None = None,
         problems.append(f"Betttemperatur {info['max_bed_temp']:.0f} °C > Grenze {lim['max_bed_temp']} °C")
     if info["max_nozzle_temp"] == 0:
         problems.append("Keine Düsentemperatur im G-Code gefunden")
-    if info.get("printer") and not re.search(r"(^|[^A-Za-z])Hi([^A-Za-z]|$)", info["printer"]):
-        problems.append(f"G-Code ist für '{info['printer']}', nicht für den Hi")
+    if cfg.get("drucker", STANDARD_DRUCKER) == STANDARD_DRUCKER:
+        if info.get("printer") and not re.search(r"(^|[^A-Za-z])Hi([^A-Za-z]|$)", info["printer"]):
+            problems.append(f"G-Code ist für '{info['printer']}', nicht für den Hi")
+    elif info.get("printer") not in (cfg["slicer_auswahl"]["machine"], cfg["printer"]["name"]):   # Profil- oder Modellname
+        problems.append(f"G-Code ist für '{info.get('printer') or 'unbekannt'}', nicht für den {cfg['printer']['name']}")
     types = info.get("filament_types") or []
     if expected_tools is not None:
         used = set(info.get("tools_used") or [])
+        if not used and cfg.get("drucker", STANDARD_DRUCKER) != STANDARD_DRUCKER:
+            used = {0}      # OrcaSlicer schreibt ohne Wechsel kein T0
         if used and used != set(expected_tools):
             problems.append(
                 "G-Code verwendet Werkzeuge " + ", ".join(f"T{t}" for t in sorted(used)) + ", erwartet "

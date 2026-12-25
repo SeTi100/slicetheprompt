@@ -1,0 +1,33 @@
+# Anycubic Kobra S1 mit ACE (4 Plätze). Einschalten je Projekt: spec.yaml → drucker: kobra-s1
+#
+# Überlagert config/printer.yaml: `printer` und `limits` gelten hier vollständig (nichts vom Hi übernommen),
+# alles andere (rules, Start-Toleranzen, kosten) kommt aus printer.yaml, soweit unten nichts steht.
+# Messwerte des S1 landen in kalibrierung.yaml in diesem Ordner; die Kalibrierung des Hi gilt hier nie.
+
+printer:
+  name: Anycubic Kobra S1
+  verbindung: datei         # datei = nur G-Code erzeugen; Status und Druckstart über das Netz fehlen noch
+  nozzle: 0.4
+  bed: {x: 250, y: 250, z: 250}
+  usable: {x: 240, y: 240, z: 240}   # mit Rand zum Bauraum
+  werkzeuge: 4              # ACE-Plätze T1A–T1D
+
+limits:                     # harte Grenzen, G-Code darüber wird nicht freigegeben
+  max_nozzle_temp: 260      # Drucker kann 320; für PLA/PETG reicht das
+  max_bed_temp: 85          # Drucker kann 120
+
+rules:
+  max_part_xy: [240, 240]
+
+slicer_auswahl:             # genaue Profilnamen, damit nie ein Profil des S1 Max erwischt wird
+  programm: orca
+  hersteller: Anycubic      # Profilpaket von OrcaSlicer
+  machine: Anycubic Kobra S1 0.4 nozzle
+  # OrcaSlicer liefert nur das 0.20-Profil; fein und grob entstehen daraus mit anderer Schichthöhe
+  process: 0.20mm Standard @Anycubic Kobra S1 0.4 nozzle
+  schichthoehen: {fein: 0.12, standard: 0.20, grob: 0.28}
+  process_zusatz:
+    curr_bed_type: Textured PEI Plate   # ohne Angabe heizt OrcaSlicer das Bett bei PLA nur auf 35 °C
+  filament:
+    pla: Anycubic PLA @Anycubic Kobra S1 0.4 nozzle
+    petg: Anycubic PETG @Anycubic Kobra S1 0.4 nozzle

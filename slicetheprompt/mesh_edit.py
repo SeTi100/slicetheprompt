@@ -19,7 +19,7 @@ import trimesh
 import yaml
 
 from . import import3mf, meshcheck as mc, pipeline
-from .config import PROJECTS_DIR, load_config, project_dir
+from .config import PROJECTS_DIR, load_config, project_dir, project_printer
 from .render import render as render_png
 from .stlio import read_stl, write_stl
 from .threemf import write_multipart_3mf
@@ -253,7 +253,7 @@ def _prepare_import_for_slicing(
     write_source_3mf: bool = True,
 ) -> dict[str, Any]:
     """Schreibt aktualisiertes 3MF, `out/model.stl`, `out/print.stl`, `out/report.json` und `out/render.png`."""
-    cfg = load_config()
+    cfg = load_config(project_printer(d))
     out = d / "out"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -278,6 +278,7 @@ def _prepare_import_for_slicing(
     pts = placed.reshape(-1, 3)
     size_mm = [round(float(v), 2) for v in (pts.max(axis=0) - pts.min(axis=0))]
     print_info = {
+        "drucker": cfg["drucker"],
         "orientation": "wie modelliert",
         "candidates": None,
         "bodies": {},
@@ -289,6 +290,7 @@ def _prepare_import_for_slicing(
 
     build_data = {
         "ok": True,
+        "drucker": cfg["drucker"],
         "valid": True,
         "size_mm": size_mm,
         "bbox_min": [round(float(v), 2) for v in pts.min(axis=0)],

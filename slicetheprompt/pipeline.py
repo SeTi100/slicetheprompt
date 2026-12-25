@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 
 from . import meshcheck as mc
-from .config import PROJECTS_DIR, load_config, material_cfg, project_dir
+from .config import PROJECTS_DIR, load_config, material_cfg, project_dir, project_printer
 from .render import render as render_png
 from .stlio import read_stl, write_stl
 
@@ -28,6 +28,7 @@ SPEC_TEMPLATE = """\
 name: {name}
 beschreibung: "{beschreibung}"
 material: {material}        # pla | petg
+drucker: {drucker}
 qualitaet: standard         # fein (0.12) | standard (0.20) | grob (0.28)
 menge: 1
 koerper: null               # getrennte Teile in einem Druck (z. B. 3 Testringe); leer = ein zusammenhängender Körper
@@ -88,8 +89,8 @@ def body_slug(name: str) -> str:
     return slugify(name).replace("-", "_") or "koerper"
 
 
-def new_project(name: str, material: str = "pla", beschreibung: str = "") -> dict:
-    cfg = load_config()
+def new_project(name: str, material: str = "pla", beschreibung: str = "", drucker: str | None = None) -> dict:
+    cfg = load_config(drucker)
     material_cfg(cfg, material)  # validiert
     slug = slugify(name)
     d = PROJECTS_DIR / f"{dt.date.today():%Y-%m-%d}-{slug}"
@@ -97,7 +98,8 @@ def new_project(name: str, material: str = "pla", beschreibung: str = "") -> dic
         raise FileExistsError(f"Projekt existiert schon: {d}")
     (d / "out").mkdir(parents=True)
     (d / "spec.yaml").write_text(
-        SPEC_TEMPLATE.format(name=slug, beschreibung=beschreibung.replace('"', "'"), material=material.lower()),
+        SPEC_TEMPLATE.format(name=slug, beschreibung=beschreibung.replace('"', "'"), material=material.lower(),
+                             drucker=cfg["drucker"]),
         encoding="utf-8", newline="\n")
     (d / "model.py").write_text(
         MODEL_TEMPLATE.format(name=slug, beschreibung=beschreibung or name, material=material.lower()),
@@ -146,7 +148,8 @@ def build(project: str, timeout: int = 180) -> dict:
             [sys.executable, "-m", "slicetheprompt._cad_runner", str(d / "model.py"), str(out)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
             cwd=str(Path(__file__).resolve().parents[1]),
-            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                 "SLICETHEPROMPT_DRUCKER": project_printer(d)},
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Build nach {timeout} s abgebrochen (Geometrie zu komplex?)"}
@@ -167,8 +170,8 @@ def _load_bodies(d: Path, prefix: str) -> dict[str, np.ndarray]:
 def prepare(project: str, orientation: str = "wie modelliert") -> dict:
     """Drucklage festlegen, aufs Bett legen, out/print.stl (und print_<körper>.stl) schreiben.
     orientation: 'wie modelliert' | 'auto' | einer der Namen aus meshcheck.ORIENTATIONS"""
-    cfg = load_config()
     d = project_dir(project)
+    cfg = load_config(project_printer(d))
     src = d / "out" / "model.stl"
     if not src.exists():
         raise FileNotFoundError("Erst bauen: out/model.stl fehlt")
@@ -214,6 +217,7 @@ def prepare(project: str, orientation: str = "wie modelliert") -> dict:
         ghost_files[g_path.stem] = str(out_ghost)
 
     info = {
+        "drucker": cfg["drucker"],
         "orientation": orientation,
         "candidates": scores,
         "bodies": files,
@@ -227,8 +231,8 @@ def prepare(project: str, orientation: str = "wie modelliert") -> dict:
 
 def check(project: str) -> dict:
     """Prüft Modell (Masse, Spezifikation) und Drucklage. Schreibt out/report.json."""
-    cfg = load_config()
     d = project_dir(project)
+    cfg = load_config(project_printer(d))
     spec = load_spec(d)
     out = d / "out"
     if not (out / "model.stl").exists():
@@ -393,8 +397,8 @@ def _body_colors(d: Path, names: list[str]) -> dict[str, str]:
 
 
 def render(project: str, which: str = "print", colors: dict | None = None) -> dict:
-    cfg = load_config()
     d = project_dir(project)
+    cfg = load_config(project_printer(d))
     names = body_names(d)
     prefix = "print" if which == "print" else "body"
     png = d / "out" / ("render.png" if which == "print" else "render_model.png")
@@ -551,8 +555,8 @@ def _stencil_dir(src: Path) -> Path | None:
 def new_stencil(project: str, z: float | list[float] = 0.0, hoehe: float = 2.0) -> dict:
     """Schablone (dünner Passungs-Testdruck) aus einem Projekt: legt <projekt>-schablone an
     (oder aktualisiert sie), baut, prüft und rendert sie. Danach normal slicen und drucken."""
-    cfg = load_config()
     src = project_dir(project)
+    cfg = load_config(project_printer(src))
     if src.name.endswith(STENCIL_SUFFIX):
         raise ValueError("Das ist schon eine Schablone – bitte das Originalprojekt angeben")
     if not (src / "model.py").exists():
@@ -570,7 +574,7 @@ def new_stencil(project: str, z: float | list[float] = 0.0, hoehe: float = 2.0) 
     created = d is None
     if created:
         p = new_project(re.sub(r"^\d{4}-\d{2}-\d{2}-", "", src.name) + STENCIL_SUFFIX, material,
-                        f"Schablone von {src.name}")
+                        f"Schablone von {src.name}", cfg["drucker"])
         d = Path(p["path"])
     (d / "model.py").write_text(
         STENCIL_MODEL.format(quelle=src.name, material=material, z=zs if len(zs) > 1 else zs[0], hoehe=hoehe),
@@ -581,6 +585,7 @@ def new_stencil(project: str, z: float | list[float] = 0.0, hoehe: float = 2.0) 
         "beschreibung": f"Schablone (Passungs-Testdruck) von {src.name}: {hoehe:g} mm dick bei z = {z_txt}",
         "schablone_von": src.name,
         "material": material,
+        "drucker": cfg["drucker"],
         "qualitaet": spec.get("qualitaet") or "standard",
         "menge": 1,
         "filament": fil if isinstance(fil, str) else None,

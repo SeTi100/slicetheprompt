@@ -22,7 +22,7 @@ except Exception:  # mcp 2.x
     from mcp.server.mcpserver import MCPServer as _Server
 
 from . import calibration, jobs, pipeline
-from .config import load_config
+from .config import list_printers, load_config
 from .moonraker import Moonraker
 
 INSTRUCTIONS = """\
@@ -109,10 +109,10 @@ def _worker(name: str, *args) -> dict:
 
 
 @server.tool()
-def project_new(name: str, material: str = "pla", description: str = "") -> dict:
+def project_new(name: str, material: str = "pla", description: str = "", drucker: str = "") -> dict:
     """Neues Projekt unter projects/<datum>-<name>/ mit Vorlagen spec.yaml und model.py anlegen.
-    material: 'pla' oder 'petg'. Danach spec.yaml und model.py mit dem Edit/Write-Tool ausfüllen."""
-    return _safe(pipeline.new_project, name, material, description)
+    material: 'pla' oder 'petg'. drucker: 'hi' (Standard) oder 'kobra-s1' (steht danach in spec.yaml). Danach spec.yaml und model.py mit dem Edit/Write-Tool ausfüllen."""
+    return _safe(pipeline.new_project, name, material, description, drucker or None)
 
 
 @server.tool()
@@ -196,11 +196,12 @@ def cfs_status() -> dict:
 
 
 @server.tool()
-def list_filaments(material_type: str = "") -> dict:
-    """Alle Creality-Print-Filamentprofile für den Hi (Name, Typ, filament_id, Hersteller).
+def list_filaments(material_type: str = "", drucker: str = "") -> dict:
+    """Alle Filamentprofile des Slicers für den Drucker (Name, Typ, filament_id, Hersteller).
+    drucker: 'hi' (Standard, Creality Print) oder 'kobra-s1' (OrcaSlicer).
     material_type: z. B. 'PLA' oder 'PETG' zum Filtern."""
     from .slicer import filament_catalog
-    return _safe(filament_catalog, material_type or None)
+    return _safe(filament_catalog, material_type or None, drucker or None)
 
 
 @server.tool()
@@ -224,7 +225,8 @@ def _parse_map(v: str):
 @server.tool(name="slice")
 def slice_gcode(project: str, material: str = "", quality: str = "", filament: str = "",
                 profile: str = "") -> dict:
-    """Druckfertige Drucklage slicen (Creality-Print-CLI, Profile für den Hi 0,4 mm).
+    """Druckfertige Drucklage slicen (Drucker aus spec.yaml → drucker: Hi mit Creality Print, Kobra S1 mit
+    OrcaSlicer; für den Kobra S1 entsteht nur die Datei, kein Freigabe-Token).
     Ein- oder mehrfarbig (bei 'bodies' in model.py automatisch als 3MF mit Filament je Körper).
     material: 'pla'|'petg' (Standard aus spec.yaml), quality: 'fein'|'standard'|'grob',
     filament/profile: wie bei filament_plan (leer = aus spec.yaml bzw. automatisch nach CFS-Spule).
@@ -297,22 +299,23 @@ def print_control(action: str) -> dict:
 
 
 @server.tool()
-def calibration_part(material: str) -> dict:
+def calibration_part(material: str, drucker: str = "") -> dict:
     """Projekt mit Toleranz-Testteil (Löcher Ø5/8/10, Stift Ø8, Block 20 mm) für ein Material anlegen."""
-    return _safe(calibration.create_calibration_project, material)
+    return _safe(calibration.create_calibration_project, material, drucker or None)
 
 
 @server.tool()
 def apply_calibration(material: str, block_x: float, block_y: float, block_z: float,
                       loch5: float, loch8: float, loch10: float, stift8: float,
                       gesamt_x: float = 0, gesamt_y: float = 0, platte_z: float = 0, stift_h: float = 0,
-                      notes: str = "") -> dict:
-    """Gemessene Werte (mm) des Testteils eintragen; schreibt config/calibration.yaml.
+                      notes: str = "", drucker: str = "") -> dict:
+    """Gemessene Werte (mm) des Testteils eintragen; schreibt die Kalibrierung des Druckers (leer = Hi).
     Optional (0 = nicht gemessen): gesamt_x/gesamt_y (Gesamtmasse 70 × 20), platte_z (4), stift_h (12).
     notes: Auffälligkeiten (z. B. dickere Ecken)."""
     vals = dict(block_x=block_x, block_y=block_y, block_z=block_z, loch5=loch5, loch8=loch8, loch10=loch10,
                 stift8=stift8, gesamt_x=gesamt_x, gesamt_y=gesamt_y, platte_z=platte_z, stift_h=stift_h)
-    return _safe(calibration.apply_calibration, material, {k: v for k, v in vals.items() if v}, notes)
+    return _safe(calibration.apply_calibration, material, {k: v for k, v in vals.items() if v}, notes,
+                 drucker or None)
 
 
 @server.tool()
@@ -324,12 +327,13 @@ def doctor() -> dict:
 
 
 @server.tool()
-def get_config() -> dict:
-    """Aktuelle Regeln, Toleranzen (inkl. Kalibrierung), Grenzen, Slicer-Auswahl und unter `bausteine`
+def get_config(drucker: str = "") -> dict:
+    """Für ein Teil auf dem Kobra S1 drucker='kobra-s1' angeben (leer = Hi). Aktuelle Regeln, Toleranzen (inkl. Kalibrierung), Grenzen, Slicer-Auswahl und unter `bausteine`
     alle CAD-Funktionen aus lib/ (Signatur + Kurzbeschreibung) – lib/*.py muss dafür nicht gelesen werden."""
     def _c():
         from .libref import lib_reference
-        c = load_config()
+        c = load_config(drucker or None)
+        c["drucker_verfuegbar"] = list_printers()
         s = c.get("slicer", {})
         c["slicer"] = {k: s.get(k) for k in ("kind", "exe", "machine", "process", "filament")}
         c["bausteine"] = lib_reference()

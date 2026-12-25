@@ -22,7 +22,7 @@ import webbrowser
 import yaml
 
 from . import assembly as asm_mod, history, import3mf, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, usage_eval as usage_mod
-from .config import PROJECTS_DIR, load_config, project_dir
+from .config import PROJECTS_DIR, load_config, project_dir, project_printer
 from .moonraker import Moonraker
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
@@ -58,6 +58,14 @@ def _read_yaml(path: Path) -> dict[str, Any]:
         return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception:
         return {}
+
+
+def _project_config(d: Path) -> dict[str, Any]:
+    """Konfiguration des Druckers aus spec.yaml; bei unlesbarer spec.yaml der Standarddrucker (nur Anzeige)."""
+    try:
+        return load_config(project_printer(d))
+    except (ValueError, AttributeError, yaml.YAMLError):
+        return load_config()
 
 
 def _resolve_project_in_root(name: str, root: Path) -> Path:
@@ -178,7 +186,7 @@ def _assembly_summary(d: Path) -> dict[str, Any]:
 
 def build_assembly_state(d: Path) -> dict[str, Any]:
     """Zustand einer Baugruppe: assembly.json mit URLs zu den Teil-, Geister- und Überschneidungs-STLs."""
-    cfg = load_config()
+    cfg = _project_config(d)
     out = d / "out"
     aj = _read_json(out / "assembly.json") or {}
     src = d / asm_mod.ASSEMBLY_FILE
@@ -246,7 +254,7 @@ def _run_assembly_worker(d: Path, func: str = "build_assembly", *extra: Any) -> 
 
 def build_import_state(d: Path, filename: str | None = None, plate: str | None = None) -> dict[str, Any]:
     """An import is a read-only preview, with no fabricated CAD or print checks."""
-    cfg = load_config()
+    cfg = _project_config(d)
     sources = [p.name for p in import3mf.source_files(d)]
     filename = filename if filename in sources else (sources[0] if sources else None)
     data: dict = {}
@@ -291,7 +299,7 @@ def build_project_state(d: Path, version: str | None = None, filename: str | Non
         return build_import_state(d, filename, plate)
     if asm_mod.is_assembly(d) and not (d / "model.py").exists():
         return build_assembly_state(d)
-    cfg = load_config()
+    cfg = _project_config(d)
     versions = history.list_versions(str(d))
     latest_version = versions[-1]["version"] if versions else None
 

@@ -152,6 +152,18 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
    `out/render.png` des Teils (und bei Kollisionen/Lageänderungen der Baugruppe) mit `read_file` ansehen und Ergebnis knapp melden.
 - **Kein Task-Polling:** Bei `run_command` für Tests `WaitMsBeforeAsync: 10000` nutzen. Läuft ein Befehl im Hintergrund, Turn beenden (System weckt automatisch auf) – nie `manage_task(status)` in einer Schleife aufrufen.
 
+## Zweiter Drucker: Anycubic Kobra S1 mit ACE
+- Standard ist der Hi. Für den Kobra S1 `project_new(…, drucker="kobra-s1")` bzw. in spec.yaml `drucker: kobra-s1`,
+  und `get_config(drucker="kobra-s1")` lesen. Bauraum 250 × 250 × 250, Profile und Grenzen in
+  `config/drucker/kobra-s1/drucker.yaml`. Nach einem Wechsel des Druckers immer neu `build_and_check`.
+- Die Kalibrierung gilt je Drucker (`calibration_part`/`apply_calibration` mit `drucker`). Ohne Messung gelten für
+  den S1 Startwerte: bei Passungen darauf hinweisen und eine Schablone vorschlagen.
+- Gesliced wird mit OrcaSlicer (ab 2.5; Einrichtung und Test: `uv run slicetheprompt setup --drucker kobra-s1`).
+  `fein` und `grob` sind aus dem 0.20-Profil abgeleitet. Angenommen ist die strukturierte PEI-Platte.
+- Status, ACE-Abfrage und Druckstart gehen noch nicht: `slice` liefert nur die Datei und keinen Token. Farben werden
+  der Reihe nach auf T1A–T1D verteilt, feste Plätze mit `filament: {name: T1A, schrift: T1C}`. Dem Nutzer
+  zeigen, welches Filament auf welchem Platz liegen muss. `cfs_status` und `printer_status` gehören zum Hi.
+
 ## Mehrfarbig
 - model.py definiert `bodies = {"name": Körper, …}` statt `part`. Körper dürfen sich **nicht
   überschneiden**: Einlage aus dem Grundkörper abziehen (`grund = grund - einlage`). slicetheprompt misst
