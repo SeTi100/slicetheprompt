@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 
 from . import meshcheck as mc
-from .config import PROJECTS_DIR, load_config, material_cfg, project_dir, project_printer
+from .config import PROJECTS_DIR, default_printer, load_config, material_cfg, project_dir, project_printer
 from .render import render as render_png
 from .stlio import read_stl, write_stl
 
@@ -90,7 +90,7 @@ def body_slug(name: str) -> str:
 
 
 def new_project(name: str, material: str = "pla", beschreibung: str = "", drucker: str | None = None) -> dict:
-    cfg = load_config(drucker)
+    cfg = load_config(drucker or default_printer())
     material_cfg(cfg, material)  # validiert
     slug = slugify(name)
     d = PROJECTS_DIR / f"{dt.date.today():%Y-%m-%d}-{slug}"

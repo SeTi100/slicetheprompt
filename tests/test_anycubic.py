@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -39,7 +40,7 @@ class FakePrinter:
     """HTTP-Anmeldung und TLS-MQTT auf 127.0.0.1; beantwortet nur, was in `antworten` steht."""
 
     def __init__(self, antworten, ctrl_host="127.0.0.1", code=200, upload=None):
-        self.gesendet, self.dateien, fake = [], [], self
+        self.gesendet, self.dateien, self.anmeldungen, fake = [], [], 0, self
         zugang = {"username": "u", "password": GEHEIM, "deviceId": "DEV", "modelId": "20025"}
 
         class H(BaseHTTPRequestHandler):
@@ -105,6 +106,7 @@ class FakePrinter:
             self._bedienen(s)
 
     def _bedienen(self, s):
+        self.anmeldungen += 1
         f = s.makefile("rb")
 
         def lesen():
@@ -182,6 +184,25 @@ def test_ace_and_external():
     leer = anycubic.parse_ace(None, {"type": "", "color": [], "loaded": 0})
     assert not leer["connected"] and leer["external"] is None and leer["slots"] == []
     assert anycubic._typ("PLA-CF") == "PLA-CF" and anycubic._typ("PLA Silk") == "PLA"
+
+
+def test_uebersicht():
+    """Status und Spulen mit einer Anmeldung; auf die nie gemeldete externe Spule wird nicht gewartet."""
+    with FakePrinter({"info": INFO, "multiColorBox": BOX, "extfilbox": None}) as (k, f):
+        t = time.monotonic()
+        st, a = k.uebersicht()
+        assert time.monotonic() - t < 4
+    assert st["layer"] == 7 and a["slots"][1]["remain_pct"] == 80
+    assert f.anmeldungen == 1
+
+
+def test_rest_unbekannt():
+    """Ohne RFID-Kennung meldet das ACE 0 %: das heisst unbekannt, nicht leer."""
+    def rest(**s):
+        return anycubic.parse_ace({"multi_color_box": [{"slots": [{"index": 0, "type": "PLA", "color": [1, 2, 3], **s}]}]}
+                                  )["slots"][0]["remain_pct"]
+    assert rest(consumables_percent=0, sku="") is None and rest(consumables_percent=0, sku="AHPLBK") == 0
+    assert rest(consumables_percent=50, sku="") == 50 and rest() is None
 
 
 def test_errors():
@@ -267,7 +288,7 @@ def test_release_and_print():
                 return f, lambda: (p.stop(), f.__exit__())
 
             f, zu = drucker({"info": FREI, "extfilbox": None, "print": [_bericht("preheating")]})
-            with patch.object(anycubic.KobraLan.abfragen, "__kwdefaults__", {"warten": 0.5}):
+            with patch.object(anycubic.KobraLan.abfragen, "__kwdefaults__", {"warten": 0.5, "pflicht": None}):
                 try:
                     assert "keine Spule" in _raises(LookupError, jobs.release_gcode, str(g), "kobra-s1")
                     assert jobs.release_gcode(str(g), "kobra-s1", material="petg")["approval_token"] is None

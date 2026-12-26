@@ -6,11 +6,14 @@ import json
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
+import requests
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from slicetheprompt import calibration, config, jobs, pipeline, slicer  # noqa: E402
+from slicetheprompt import calibration, config, jobs, pipeline, slicer, spulen, ui_server  # noqa: E402
 from slicetheprompt.moonraker import PrinterOffline  # noqa: E402
 
 S1 = "Anycubic Kobra S1 0.4 nozzle"
@@ -56,6 +59,101 @@ def test_calibration_per_printer():
             r = calibration.apply_calibration("pla", m, drucker="kobra-s1")
         assert r["drucker"] == "kobra-s1" and config._read_yaml(ziel)["materials"]["pla"]["hole_add"] == 0.1
     assert config.CALIBRATION_YAML.read_bytes() == vorher
+
+
+def _lokal(td: str):
+    """config/lokal.yaml und config/spulen.yaml für einen Test in einen leeren Ordner legen."""
+    return (patch.object(config, "LOKAL_YAML", Path(td) / "lokal.yaml"),
+            patch.object(spulen, "SPULEN_YAML", Path(td) / "spulen.yaml"))
+
+
+def test_voreinstellung_je_rechner():
+    """Ohne lokale Datei bleibt es der Hi; mit Voreinstellung gilt sie für neue Teile, nie für alte ohne Angabe."""
+    with tempfile.TemporaryDirectory() as td:
+        a, b = _lokal(td)
+        c, d = _projects(td)
+        with a, b, c, d:
+            assert config.default_printer() == "hi"
+            neu = Path(pipeline.new_project("vorher")["path"])
+            assert config.project_printer(neu) == "hi"
+            config.set_default_printer("kobra-s1")
+            assert config.default_printer() == "kobra-s1"
+            assert config.project_printer(Path(pipeline.new_project("nachher")["path"])) == "kobra-s1"
+            alt = Path(td) / "alt"
+            alt.mkdir()
+            (alt / "spec.yaml").write_text("material: pla\n", encoding="utf-8")
+            assert config.project_printer(alt) == "hi" and config.load_config()["drucker"] == "hi"
+            _raises(ValueError, config.set_default_printer, "gibt-es-nicht")
+            for kaputt in ("standard_drucker: weg\n", "[1, 2\n", "nur text\n"):
+                config.LOKAL_YAML.write_text(kaputt, encoding="utf-8")
+                assert config.default_printer() == "hi", kaputt
+
+
+def test_restfilament():
+    pla = {"slot": "T1D", "tool": 3, "type": "PLA", "color": "#8C3400", "loaded": True}
+    zwei = {"slot": "T1A", "tool": 0, "type": "PLA", "color": "#FFFFFF", "loaded": True}
+    rest = lambda *s: [x.get("remain_g") for x in spulen.ergaenzen("kobra-s1", [dict(x) for x in s])]  # noqa: E731
+    with tempfile.TemporaryDirectory() as td:
+        a, b = _lokal(td)
+        with a, b:
+            spulen.setzen("kobra-s1", pla, 500)
+            spulen.setzen("kobra-s1", zwei, 100)
+            assert rest(pla, zwei) == [500, 100]
+            assert rest({**pla, "color": "#000000"}) == [None]                  # andere Spule eingelegt
+            assert "remain_g" not in spulen.ergaenzen("hi", [dict(pla)])[0]
+            spulen.abziehen("kobra-s1", [pla], {"filament_g": 40.4, "filament_g_per_tool": None})
+            assert rest(pla, zwei) == [460, 100]
+            spulen.abziehen("kobra-s1", [pla, zwei], {"filament_g": 160, "filament_g_per_tool": [150, 0, 0, 10]})
+            assert rest(pla, zwei) == [450, 0]
+            spulen.setzen("kobra-s1", pla, None)
+            assert rest(pla) == [None]
+            _raises(ValueError, spulen.setzen, "kobra-s1", pla, -1)
+
+
+def test_studio_druckerwahl():
+    """Studio-Schnittstelle: Auswahl, S1-Status, Restfilament und eine einzige Abfrage trotz vieler Anfragen."""
+    abfragen = []
+    status = {"state": "printing", "progress_pct": 5, "firmware": "2.7", "chamber_c": None}
+    slot = {"slot": "T1D", "tool": 3, "loaded": True, "type": "PLA", "color": "#8C3400", "remain_pct": None}
+
+    def uebersicht(name):
+        abfragen.append(name)
+        if name == "hi":
+            raise PrinterOffline("aus")
+        return {"status": status, "spulen": {"slots": spulen.ergaenzen(name, [dict(slot)]), "box_temp_c": 24,
+                                             "humidity_pct": 34}}
+
+    with tempfile.TemporaryDirectory() as td:
+        a, b = _lokal(td)
+        with a, b, patch.object(ui_server.printers_mod, "uebersicht", uebersicht), \
+                patch.object(ui_server, "_PRINTER_CACHE", {}), patch.object(ui_server, "_DETAILS_CACHE", {}):
+            server = ui_server.create_server(host="127.0.0.1", port=0, projects_dir=Path(td))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            basis = f"http://127.0.0.1:{server.server_address[1]}"
+
+            def ruf(pfad, daten=None, **kopf):
+                r = requests.request("POST" if daten else "GET", basis + pfad, json=daten, headers=kopf, timeout=10)
+                return r.status_code, r.json()
+            try:
+                p = ruf("/api/printer")[1]
+                assert (p["drucker"], p["name"], p["connected"]) == ("hi", "Creality Hi Combo", False)
+                assert [x["id"] for x in p["auswahl"]] == ["hi", "kobra-s1"]
+                assert ruf("/api/drucker", {"drucker": "kobra-s1"}, Origin="http://boese.example")[0] == 403
+                assert ruf("/api/drucker", {"drucker": "unbekannt"})[0] == 422 and config.default_printer() == "hi"
+                assert ruf("/api/drucker", {"drucker": "kobra-s1"})[0] == 200
+                abfragen.clear()
+                p = ruf("/api/printer")[1]
+                assert p["connected"] and p["drucker"] == "kobra-s1" and p["cfs"][0]["remain_pct"] is None
+                d = ruf("/api/printer/details")[1]
+                assert d["firmware"] == "2.7" and d["sensors"][0]["humidity_pct"] == 34
+                assert ruf("/api/spule", {"drucker": "kobra-s1", "slot": "T1D", "gramm": "320"})[0] == 200
+                assert ruf("/api/printer")[1]["cfs"][0]["remain_g"] == 320
+                assert ruf("/api/spule", {"drucker": "kobra-s1", "slot": "T1A", "gramm": "5"})[0] == 422
+                assert ruf("/api/spule", {"drucker": "hi", "slot": "T1D", "gramm": "5"})[0] == 422
+                assert abfragen == ["kobra-s1"]
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 def _gcode(td, printer, body="G9111 bedTemp=55 extruderTemp=215\nT0\nT1\n", types="PLA;PLA"):

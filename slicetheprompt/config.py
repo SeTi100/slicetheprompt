@@ -2,7 +2,8 @@
 
 Diese drei Dateien gehören zum Standarddrucker (Creality Hi). Weitere Drucker liegen unter
 config/drucker/<name>/ (drucker.yaml, kalibrierung.yaml); welcher gilt, steht je Projekt in
-spec.yaml → drucker.
+spec.yaml → drucker. Welcher Drucker auf diesem Rechner voreingestellt ist, steht in config/lokal.yaml
+(nicht im Git, vom Studio geschrieben); ohne diese Datei ist es der Creality Hi.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ PRINTER_YAML = CONFIG_DIR / "printer.yaml"
 CALIBRATION_YAML = CONFIG_DIR / "calibration.yaml"
 SLICER_YAML = CONFIG_DIR / "slicer.yaml"
 DRUCKER_DIR = CONFIG_DIR / "drucker"
-STANDARD_DRUCKER = "hi"
+STANDARD_DRUCKER = "hi"                 # gehört zu printer.yaml; Voreinstellung ohne config/lokal.yaml
+LOKAL_YAML = CONFIG_DIR / "lokal.yaml"
 
 _YAML_CACHE_LOCK = threading.Lock()
 _YAML_CACHE: dict[str, tuple[int, int, dict]] = {}
@@ -63,6 +65,22 @@ def _deep_merge(base: dict, over: dict) -> dict:
 def list_printers() -> list[str]:
     """Namen aller eingerichteten Drucker, Standarddrucker zuerst."""
     return [STANDARD_DRUCKER, *sorted(p.parent.name for p in DRUCKER_DIR.glob("*/drucker.yaml"))]
+
+
+def default_printer() -> str:
+    """Voreingestellter Drucker dieses Rechners (config/lokal.yaml → standard_drucker), sonst der Hi."""
+    try:
+        name = _read_yaml(LOKAL_YAML).get("standard_drucker")
+    except (yaml.YAMLError, AttributeError):
+        name = None
+    return name if name in list_printers() else STANDARD_DRUCKER
+
+
+def set_default_printer(drucker: str) -> str:
+    name = printer_id(drucker)
+    write_yaml(LOKAL_YAML, {**_read_yaml(LOKAL_YAML), "standard_drucker": name},
+               "Einstellungen nur für diesen Rechner (nicht im Git)")
+    return name
 
 
 def printer_id(drucker: str | None) -> str:

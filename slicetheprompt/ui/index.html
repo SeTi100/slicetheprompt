@@ -22,7 +22,7 @@
           <span class="cube-icon">◈</span>
           <div>
             <div class="brand-title">slicetheprompt <span class="accent">Studio</span></div>
-            <div class="brand-sub">Creality Hi · 3D-Prüfstand</div>
+            <div class="brand-sub">3D-Prüfstand</div>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -41,6 +41,7 @@
           <span id="project-status-badge" class="badge badge-neutral">–</span>
           <span id="project-dims-text" class="mono-dim">–</span>
         </div>
+        <div id="printer-part-hint" class="printer-part-hint hidden"></div>
       </div>
 
       <div id="import-panel" class="section-block hidden">
@@ -352,7 +353,7 @@
 
         <div class="pane-section">
           <div class="section-header">
-            <span>Drucker-Details (Moonraker)</span>
+            <span>Drucker-Details</span>
             <button id="btn-details-reload" class="btn-xs" title="Neu abfragen">↻</button>
           </div>
           <div id="printer-details" class="spec-details"><span class="status-muted">Wird abgefragt …</span></div>
@@ -364,15 +365,30 @@
     <footer id="status-bar">
       <div class="status-left">
         <span id="printer-conn-dot" class="conn-dot offline"></span>
+        <select id="printer-select" class="select-input printer-select" title="Drucker auf diesem PC. Gilt für die Anzeige hier und für neue Teile."></select>
         <strong id="printer-state-text">Drucker wird abgefragt …</strong>
         <span id="printer-temps-text" class="status-muted"></span>
       </div>
       <div id="cfs-slots-bar" class="cfs-bar"></div>
       <div id="usage-status-pill" class="usage-status-pill" role="button" tabindex="0" title="Antigravity Limits & Chat-Timeline öffnen">⚡ Quota …</div>
       <div class="status-right">
-        <span class="safety-note">🔒 Rein lesend – Druckstart nur im Chat</span>
+        <span class="safety-note" title="Rein lesend – Druckstart nur im Chat">🔒<span class="safety-text"> Rein lesend – Druckstart nur im Chat</span></span>
       </div>
     </footer>
+  </div>
+
+  <!-- ==================== RESTFILAMENT ==================== -->
+  <div id="spool-modal" class="modal-backdrop hidden">
+    <form id="spool-form" class="modal-card spool-card">
+      <div class="modal-header">
+        <h3 id="spool-title">Restfilament</h3>
+        <button type="button" id="spool-close" class="btn-xs" title="Schliessen">✕</button>
+      </div>
+      <p class="hint-text">Der Drucker kennt die Restmenge dieser Spule nicht. Spule wiegen, Leergewicht abziehen und die Gramm Filament eintragen. Bei Drucken, die über den Chat starten, wird der Verbrauch danach abgezogen. Bricht ein Druck ab, bitte neu eintragen.</p>
+      <input id="spool-gramm" class="select-input" type="number" min="0" max="10000" step="1" placeholder="Gramm Filament">
+      <p id="spool-stand" class="hint-text"></p>
+      <button type="submit" class="btn-primary full-width">Speichern</button>
+    </form>
   </div>
 
   <!-- ==================== CODE DIFF MODAL ==================== -->

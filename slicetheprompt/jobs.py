@@ -14,7 +14,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import cfs as cfsmod
+from . import cfs as cfsmod, spulen
 from .anycubic import KobraLan
 from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, printer_id, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
@@ -276,6 +276,10 @@ def _print_kobra(ap: dict, entry: dict, gcode: Path) -> dict:
     _save(ap)
     start = k.starten(name, None if extern else [{f: s[f] for f in ("tool", "color", "type")}
                                                  for s in {s["tool"]: s for s in slots}.values()])
+    try:
+        spulen.abziehen(entry["drucker"], slots, gcode_info(gcode))
+    except Exception:       # nur Anzeige; der Druck läuft schon
+        pass
     try:
         st = k.status()
     except PrinterError:

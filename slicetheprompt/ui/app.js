@@ -1427,6 +1427,7 @@ async function selectProject(projName, version = null, fitCam = true) {
   const state = await apiFetch(`/api/projects/${encodeURIComponent(projName)}/state${q}`);
   if (req !== selectSeq) return; // inzwischen anderes Projekt/andere Version gewählt
   S.state = state;
+  renderPartPrinterHint();
   enterOrLeaveAssemblyMode(projectChanged);
   enterOrLeaveImportMode();
 
@@ -2153,7 +2154,7 @@ async function refreshDiffContent() {
 }
 
 // ============================================================================
-// Live SSE Updates & Read-Only Moonraker/CFS Polling
+// Live SSE Updates & Drucker-Status (rein lesend)
 // ============================================================================
 function connectSSE() {
   const dot = document.getElementById("sse-indicator");
@@ -2174,18 +2175,63 @@ function connectSSE() {
   });
 }
 
+const PRINTER_STATES = {
+  free: "bereit", standby: "bereit", ready: "bereit", busy: "beschäftigt", preheating: "heizt auf", printing: "druckt",
+  paused: "pausiert", complete: "fertig", cancelled: "abgebrochen", error: "Fehler", finished: "fertig",
+};
+let printerSeq = 0;     // Antworten von vor einem Druckerwechsel verwerfen
+
+function fillPrinterSelect(p) {
+  const sel = document.getElementById("printer-select");
+  const sig = (p.auswahl || []).map((x) => x.id).join("|");
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = (p.auswahl || [])
+      .map((x) => `<option value="${escapeAttr(x.id)}">${escapeHtml(x.name)}</option>`).join("");
+  }
+  if (document.activeElement !== sel || S.printerId !== p.drucker) sel.value = p.drucker;
+  S.printerId = p.drucker;
+}
+
+// Teil für einen anderen Drucker gebaut als oben gewählt: Bett und Passungen stimmen dann nicht
+function renderPartPrinterHint() {
+  const el = document.getElementById("printer-part-hint");
+  const d = S.state?.drucker;
+  const other = d && S.printerId && d.id !== S.printerId;
+  el.classList.toggle("hidden", !other);
+  el.textContent = other ? `Dieses Teil ist für ${d.name}` : "";
+}
+
+function spoolChip(sl) {
+  if (!sl.loaded) {
+    return `<span class="cfs-chip"><span class="cfs-swatch" style="background:transparent"></span>${escapeHtml(sl.slot)} leer</span>`;
+  }
+  const hex = sl.color?.startsWith("#") ? sl.color : `#${sl.color || "888888"}`;
+  const inner = `<span class="cfs-swatch" style="background:${escapeAttr(hex)}"></span>${escapeHtml(sl.slot)} ${escapeHtml(sl.type || "")}`;
+  if (sl.remain_pct != null) {
+    return `<span class="cfs-chip" title="${escapeAttr(sl.color_name || "")}">${inner} ${sl.remain_pct}%</span>`;
+  }
+  const rest = sl.remain_g != null ? `ca. ${sl.remain_g} g` : "Rest ?";
+  return `<button type="button" class="cfs-chip" data-spool="${escapeAttr(sl.slot)}" title="${escapeAttr(sl.color_name || "")}: Restfilament eintragen">${inner} ${rest}</button>`;
+}
+
 async function pollPrinterStatus() {
+  const seq = printerSeq;
   try {
     const p = await apiFetch("/api/printer");
+    if (seq !== printerSeq) return;
     const dot = document.getElementById("printer-conn-dot");
     const stText = document.getElementById("printer-state-text");
     const tmpText = document.getElementById("printer-temps-text");
     const cfsBar = document.getElementById("cfs-slots-bar");
+    fillPrinterSelect(p);
+    renderPartPrinterHint();
 
     if (!p.connected || !p.status) {
       S.cfs = [];
       dot.className = "conn-dot offline";
-      stText.textContent = "Creality Hi offline / Ruhemodus";
+      stText.textContent = p.laedt ? "wird abgefragt …" : "offline / Ruhemodus";
+      stText.title = p.error || "";
       tmpText.textContent = "";
       cfsBar.innerHTML = "";
       return;
@@ -2193,30 +2239,70 @@ async function pollPrinterStatus() {
 
     dot.className = "conn-dot online";
     const s = p.status;
-    const pct = s.progress_pct != null ? ` (${Number(s.progress_pct).toFixed(0)} %)` : "";
-    stText.textContent = `Creality Hi: ${s.state || "bereit"}${pct}`;
+    const active = ["printing", "paused"].includes(s.state);
+    const pct = active && s.progress_pct != null ? ` (${Number(s.progress_pct).toFixed(0)} %)` : "";
+    stText.textContent = `${PRINTER_STATES[s.state] || s.state || "bereit"}${pct}`;
+    stText.title = s.file || "";
     const tC = (v, t) => (v != null ? `${Number(v).toFixed(0)}${t ? `/${Number(t).toFixed(0)}` : ""}°C` : "–");
-    const parts = [`Düse ${tC(s.nozzle_c, s.nozzle_target_c)}`, `Bett ${tC(s.bed_c, s.bed_target_c)}`];
-    if (s.layer != null && s.layers_total) parts.push(`Schicht ${s.layer}/${s.layers_total}`);
+    const parts = [];
     if (s.remaining_min != null && s.state === "printing") parts.push(`noch ${fmtMin(s.remaining_min)}`);
+    parts.push(`Düse ${tC(s.nozzle_c, s.nozzle_target_c)}`, `Bett ${tC(s.bed_c, s.bed_target_c)}`);
+    if (active && s.layer != null && s.layers_total) parts.push(`Schicht ${s.layer}/${s.layers_total}`);
     tmpText.textContent = parts.join(" · ");
+    tmpText.title = tmpText.textContent;
     S.cfs = p.cfs || [];
     fillSlotSelect();
-
-    cfsBar.innerHTML = (p.cfs || [])
-      .map((sl) => {
-        if (!sl.loaded) {
-          return `<span class="cfs-chip"><span class="cfs-swatch" style="background:transparent"></span>${escapeHtml(sl.slot)} leer</span>`;
-        }
-        const hex = sl.color?.startsWith("#") ? sl.color : `#${sl.color || "888888"}`;
-        return `<span class="cfs-chip" title="${escapeAttr(sl.color_name || "")}"><span class="cfs-swatch" style="background:${hex}"></span>${escapeHtml(sl.slot)} ${escapeHtml(sl.type || "")} ${sl.remain_pct ?? ""}%</span>`;
-      })
-      .join("");
+    cfsBar.innerHTML = S.cfs.map(spoolChip).join("");
   } catch {
     // Ignore transient network errors
   }
 }
 
+function postJson(url, body) {
+  return apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+async function selectPrinter(id) {
+  printerSeq++;
+  try {
+    await postJson("/api/drucker", { drucker: id });
+    document.getElementById("printer-state-text").textContent = "wird abgefragt …";
+    document.getElementById("printer-temps-text").textContent = "";
+    document.getElementById("cfs-slots-bar").innerHTML = "";
+    showToast("Drucker gewählt. Gilt auf diesem PC auch für neue Teile.");
+  } catch (e) {
+    showToast(`Drucker nicht gewechselt: ${e.message}`);
+  }
+  printerSeq++;
+  await pollPrinterStatus();
+  loadPrinterDetails(false);
+}
+
+function openSpool(slot) {
+  const sl = (S.cfs || []).find((x) => x.slot === slot);
+  if (!sl) return;
+  S.spoolSlot = slot;
+  document.getElementById("spool-title").textContent = `Restfilament ${slot}: ${sl.type || ""} ${sl.color_name || ""}`;
+  document.getElementById("spool-gramm").value = sl.remain_g ?? "";
+  document.getElementById("spool-stand").textContent = sl.remain_stand ? `Eingetragen am ${sl.remain_stand}. Leer speichern löscht den Wert.` : "";
+  document.getElementById("spool-modal").classList.remove("hidden");
+  document.getElementById("spool-gramm").focus();
+}
+
+function closeSpool() {
+  document.getElementById("spool-modal").classList.add("hidden");
+}
+
+async function saveSpool(ev) {
+  ev.preventDefault();
+  try {
+    await postJson("/api/spule", { drucker: S.printerId, slot: S.spoolSlot, gramm: document.getElementById("spool-gramm").value });
+    closeSpool();
+    await pollPrinterStatus();
+  } catch (e) {
+    showToast(`Nicht gespeichert: ${e.message}`);
+  }
+}
 
 // ============================================================================
 // Kosten & Drucker-Details
@@ -2401,7 +2487,7 @@ async function loadPrinterDetails(force = false) {
     return;
   }
   if (!d.connected) {
-    box.innerHTML = `<span class="status-muted" title="${escapeAttr(d.error || "")}">Drucker nicht erreichbar (Ruhemodus oder falsche IP in config/printer.yaml).</span>`;
+    box.innerHTML = `<span class="status-muted" title="${escapeAttr(d.error || "")}">Drucker nicht erreichbar (Ruhemodus, falsche IP oder LAN-Modus aus).</span>`;
     return;
   }
   const kv = [];
@@ -2422,6 +2508,8 @@ async function loadPrinterDetails(force = false) {
     const h = d.history_totals;
     add("Gesamt", `${h.jobs} Drucke · ${h.print_h} h · ${h.filament_m} m Filament`);
   }
+  if (d.firmware) add("Firmware", escapeHtml(d.firmware));
+  if (d.file) add("Datei", escapeHtml(d.file));
   if (d.machine) add("Firmware", escapeHtml(`Moonraker ${d.machine.moonraker || "?"} · Klipper ${d.machine.klipper_state || "?"}`));
   const last = (d.history_last || [])
     .map((j) => `<tr><td>${escapeHtml((j.file || "").replace(/\.gcode$/, "").replace(/^stp_\d{8}-\d{4}_/, ""))}</td><td class="num" title="${escapeAttr(j.status || "")}">${{ completed: "✓", cancelled: "✕", error: "⚠" }[j.status] || escapeHtml(j.status || "")} ${fmtMin(j.print_min)}</td></tr>`)
@@ -2474,6 +2562,14 @@ function escapeAttr(s) {
 }
 
 function bindEvents() {
+  // Druckerwahl & Restfilament
+  document.getElementById("printer-select").addEventListener("change", (ev) => selectPrinter(ev.target.value));
+  document.getElementById("cfs-slots-bar").addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-spool]");
+    if (chip) openSpool(chip.dataset.spool);
+  });
+  document.getElementById("spool-form").addEventListener("submit", saveSpool);
+  document.getElementById("spool-close").addEventListener("click", closeSpool);
   // Kosten & Drucker
   document.getElementById("btn-cost-reload").addEventListener("click", () => renderCosts());
   document.getElementById("btn-price-save").addEventListener("click", () => savePrice());

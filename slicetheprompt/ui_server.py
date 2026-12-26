@@ -22,8 +22,9 @@ import webbrowser
 import yaml
 
 from . import assembly as asm_mod, history, import3mf, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, usage_eval as usage_mod
-from .config import PROJECTS_DIR, load_config, project_dir, project_printer
-from .moonraker import Moonraker
+from .config import (PROJECTS_DIR, STANDARD_DRUCKER, default_printer, load_config, project_dir, project_printer,
+                     set_default_printer)
+from . import printers as printers_mod, spulen as spulen_mod
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -39,7 +40,10 @@ MIME_OVERRIDES = {
 }
 
 _PRINTER_CACHE_LOCK = threading.Lock()
-_PRINTER_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_PRINTER_CACHE: dict[str, dict[str, Any]] = {}          # je Drucker: {"ts", "data", "laeuft"}
+# Der Kobra S1 verlangt für jede Abfrage eine neue Anmeldung, darum seltener als beim Hi
+_PRINTER_TTL_S = {STANDARD_DRUCKER: 2.0}
+_PRINTER_TTL_WEITERE_S = 15.0
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -63,6 +67,8 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 def _project_config(d: Path) -> dict[str, Any]:
     """Konfiguration des Druckers aus spec.yaml; bei unlesbarer spec.yaml der Standarddrucker (nur Anzeige)."""
     try:
+        if not (d / "model.py").exists():       # Baugruppe oder Import: kein eigener Drucker
+            return load_config(default_printer())
         return load_config(project_printer(d))
     except (ValueError, AttributeError, yaml.YAMLError):
         return load_config()
@@ -416,6 +422,7 @@ def build_project_state(d: Path, version: str | None = None, filename: str | Non
         "full_model_stl_url": f"{base_files}/model.stl?t={ts_tag}" if (asset_dir / "model.stl").exists() else None,
         "render_png_url": f"{base_files}/render.png?t={ts_tag}" if (asset_dir / "render.png").exists() else None,
         "printer_bed": {"x": bed_cfg.get("x", 260), "y": bed_cfg.get("y", 260), "z": bed_cfg.get("z", 300), "usable_xy": usable_cfg},
+        "drucker": {"id": cfg.get("drucker"), "name": cfg.get("printer", {}).get("name")},
         "orientations": ["auto"] + list(mc.ORIENTATIONS.keys()),
     }
 
@@ -669,48 +676,72 @@ def read_project_feedback(project: str = "", projects_root: Path = PROJECTS_DIR)
     return data
 
 
-def get_printer_readonly_cached(ttl: float = 2.0) -> dict[str, Any]:
-    """Rein lesender Moonraker- und CFS-Status mit kurzem In-Memory-Cache."""
-    now = time.monotonic()
+def _cached(cache: dict[str, dict[str, Any]], drucker: str, ttl: float, abfrage) -> dict[str, Any]:
+    """Ergebnis von abfrage() je Drucker. Läuft schon eine Abfrage, kommt sofort der letzte Stand zurück."""
     with _PRINTER_CACHE_LOCK:
-        if _PRINTER_CACHE["data"] is not None and (now - _PRINTER_CACHE["ts"]) < ttl:
-            return _PRINTER_CACHE["data"]
-
+        c = cache.setdefault(drucker, {"ts": 0.0, "data": None, "laeuft": False})
+        if c["data"] is not None and (c["laeuft"] or time.monotonic() - c["ts"] < ttl):
+            return c["data"]
+        if c["laeuft"]:
+            return {"connected": False, "laedt": True, "status": None, "cfs": []}
+        c["laeuft"] = True
     try:
-        m = Moonraker(timeout=1.5)
-        st = m.status()
-        cfs = m.cfs()
-        res: dict[str, Any] = {
-            "connected": True,
-            "status": st,
-            "cfs": cfs.get("slots", []),
-        }
+        res = {"connected": True, **abfrage()}
     except Exception as exc:
         res = {"connected": False, "error": str(exc), "status": None, "cfs": []}
-
     with _PRINTER_CACHE_LOCK:
-        _PRINTER_CACHE["ts"] = time.monotonic()
-        _PRINTER_CACHE["data"] = res
+        c.update(ts=time.monotonic(), data=res, laeuft=False)
     return res
 
 
-_DETAILS_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+def get_printer_readonly_cached(ttl: float | None = None) -> dict[str, Any]:
+    """Status und Spulen des voreingestellten Druckers, rein lesend und kurz zwischengespeichert."""
+    drucker = default_printer()
+
+    def abfrage() -> dict[str, Any]:
+        u = printers_mod.uebersicht(drucker)
+        return {"status": u["status"], "cfs": u["spulen"].get("slots", []), "spulen": u["spulen"]}
+
+    if ttl is None:
+        ttl = _PRINTER_TTL_S.get(drucker, _PRINTER_TTL_WEITERE_S)
+    res = _cached(_PRINTER_CACHE, drucker, ttl, abfrage)
+    namen = printers_mod.printer_names()
+    return {**res, "drucker": drucker, "name": namen[drucker],
+            "auswahl": [{"id": k, "name": n} for k, n in namen.items()]}
+
+
+def set_spool_rest(drucker: str, slot: str, gramm: Any) -> None:
+    """Vom Nutzer gewogene Restmenge für die Spule speichern, die der Drucker auf `slot` meldet (leer = löschen)."""
+    if drucker != default_printer():
+        raise ValueError("Der gewählte Drucker hat inzwischen gewechselt")
+    slots = get_printer_readonly_cached().get("cfs") or []
+    spule = next((s for s in slots if s["slot"] == slot and s.get("loaded")), None)
+    if not spule:
+        raise ValueError(f"Auf Platz {slot} meldet der Drucker keine Spule")
+    spulen_mod.setzen(drucker, spule, None if gramm in (None, "") else float(gramm))
+    with _PRINTER_CACHE_LOCK:
+        for s in slots:                       # sofort sichtbar, ohne den Drucker neu zu fragen
+            s.pop("remain_g", None)
+            s.pop("remain_stand", None)
+        spulen_mod.ergaenzen(drucker, slots)
+
+
+_DETAILS_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def get_printer_details_cached(ttl: float = 10.0) -> dict[str, Any]:
     """Sensoren, Lüfter, Statistik, Kamera usw. – seltener abgefragt als der Status."""
-    now = time.monotonic()
-    with _PRINTER_CACHE_LOCK:
-        if _DETAILS_CACHE["data"] is not None and (now - _DETAILS_CACHE["ts"]) < ttl:
-            return _DETAILS_CACHE["data"]
-    try:
-        res: dict[str, Any] = {"connected": True, **Moonraker(timeout=2.0).details()}
-    except Exception as exc:
-        res = {"connected": False, "error": str(exc)}
-    with _PRINTER_CACHE_LOCK:
-        _DETAILS_CACHE["ts"] = time.monotonic()
-        _DETAILS_CACHE["data"] = res
-    return res
+    drucker = default_printer()
+
+    def abfrage() -> dict[str, Any]:
+        if drucker == STANDARD_DRUCKER:
+            return printers_mod.details(drucker)
+        p = get_printer_readonly_cached()      # gleiche Quelle wie die Statuszeile, keine zweite Anmeldung
+        if not p["connected"]:
+            raise RuntimeError(p.get("error") or "Wird abgefragt")
+        return printers_mod.kobra_details(p)
+
+    return {**_cached(_DETAILS_CACHE, drucker, ttl, abfrage), "drucker": drucker}
 
 
 def project_costs(d: Path) -> dict[str, Any]:
@@ -1095,6 +1126,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": str(exc)}, status=422)
                     return
                 self._send_json({"ok": True, "project": target.name}, status=201)
+                return
+
+            if raw_path in ("/api/drucker", "/api/spule"):
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "Nur aus dem Studio-Fenster erlaubt"}, status=403)
+                    return
+                body = self._read_body_json()
+                try:
+                    if raw_path == "/api/drucker":
+                        set_default_printer(str(body.get("drucker") or ""))
+                    else:
+                        set_spool_rest(str(body.get("drucker") or ""), str(body.get("slot") or ""), body.get("gramm"))
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=422)
+                    return
+                self._send_json({"ok": True, "drucker": default_printer()})
                 return
 
             if raw_path == "/api/preise":

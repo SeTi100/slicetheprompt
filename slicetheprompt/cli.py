@@ -189,7 +189,7 @@ def main(argv=None) -> int:
     s.add_argument("name")
     s.add_argument("--material", default="pla")
     s.add_argument("--desc", default="")
-    s.add_argument("--drucker", default=None, help="hi (Standard) oder kobra-s1")
+    s.add_argument("--drucker", default=None, help="hi oder kobra-s1 (leer = Voreinstellung dieses Rechners)")
     for name in ("build", "check"):
         s = sub.add_parser(name)
         s.add_argument("project")
@@ -236,8 +236,9 @@ def main(argv=None) -> int:
     s.add_argument("--type")
     s.add_argument("--drucker", default=None)
     s = sub.add_parser("status")
-    s.add_argument("--drucker", default=None, help="hi (Standard) oder kobra-s1")
-    sub.add_parser("details", help="Weitere Druckerinfos: Sensoren, Lüfter, Statistik, Kamera, System")
+    s.add_argument("--drucker", default=None, help="hi oder kobra-s1 (leer = Voreinstellung dieses Rechners)")
+    s = sub.add_parser("details", help="Weitere Druckerinfos: Sensoren, Lüfter, Statistik, Kamera, System")
+    s.add_argument("--drucker", default=None)
     s = sub.add_parser("kosten", help="Druckkosten des zuletzt gesliceten G-Codes")
     s.add_argument("project")
     s = sub.add_parser("preis", help="Rollenpreise: list | set NAME [--preis] [--url] … | delete NAME | refresh")
@@ -315,7 +316,9 @@ def main(argv=None) -> int:
             a.drucker = printer_id(a.drucker)
             return cmd_setup(a) if a.drucker == STANDARD_DRUCKER else cmd_setup_drucker(a)
         from . import calibration, jobs, pipeline
-        from .moonraker import Moonraker
+        from .config import default_printer
+        if getattr(a, "drucker", "") is None:
+            a.drucker = default_printer()
         if a.cmd == "doctor":
             from .doctor import run_doctor
             res = run_doctor()
@@ -378,12 +381,17 @@ def main(argv=None) -> int:
         elif a.cmd == "cfs":
             from .printers import spools
             st = spools(a.drucker)
+
+            def rest(sl: dict) -> str:
+                if sl["remain_pct"] is not None:
+                    return f"{sl['remain_pct']} %"
+                return f"ca. {sl['remain_g']} g" if "remain_g" in sl else "Rest unbekannt"
             for sl in st["slots"]:
                 print(f"{sl['slot']}  T{sl['tool']}  " + (f"{sl['type']:5s} {sl['color']} {sl['color_name']:8s} "
-                      f"{sl['remain_pct']} %  Code {sl['code']}" if sl["loaded"] else "leer"))
+                      f"{rest(sl)}  Code {sl['code']}" if sl["loaded"] else "leer"))
             if (ext := st.get("external")) and "color_name" in ext:
                 print(f"EXT  –   {ext['type']} {ext['color']} {ext['color_name']}")
-            if a.drucker and not st["slots"] and not st.get("external"):
+            if a.drucker != "hi" and not st["slots"] and not st.get("external"):
                 print("Drucker meldet kein ACE und keine externe Spule")
             if not st["map_identity"]:
                 print("Hinweis: Platzzuordnung (map) ist umgestellt")
@@ -395,7 +403,8 @@ def main(argv=None) -> int:
             from .printers import status
             _out(status(a.drucker))
         elif a.cmd == "details":
-            _out(Moonraker().details())
+            from .printers import details
+            _out(details(a.drucker))
         elif a.cmd == "kosten":
             from .kosten import for_project
             _out(for_project(a.project))

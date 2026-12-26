@@ -22,9 +22,8 @@ except Exception:  # mcp 2.x
     from mcp.server.mcpserver import MCPServer as _Server
 
 from . import calibration, jobs, pipeline
-from .config import list_printers, load_config
-from .moonraker import Moonraker
-from .printers import control, spools, status
+from .config import default_printer, list_printers, load_config
+from .printers import control, details, spools, status
 
 INSTRUCTIONS = """\
 slicetheprompt erzeugt druckfertige Teile für den Creality Hi Combo (0,4-mm-Düse, PLA/PETG).
@@ -112,7 +111,7 @@ def _worker(name: str, *args) -> dict:
 @server.tool()
 def project_new(name: str, material: str = "pla", description: str = "", drucker: str = "") -> dict:
     """Neues Projekt unter projects/<datum>-<name>/ mit Vorlagen spec.yaml und model.py anlegen.
-    material: 'pla' oder 'petg'. drucker: 'hi' (Standard) oder 'kobra-s1' (steht danach in spec.yaml). Danach spec.yaml und model.py mit dem Edit/Write-Tool ausfüllen."""
+    material: 'pla' oder 'petg'. drucker: 'hi' oder 'kobra-s1', leer = Voreinstellung dieses Rechners (steht danach in spec.yaml). Danach spec.yaml und model.py mit dem Edit/Write-Tool ausfüllen."""
     return _safe(pipeline.new_project, name, material, description, drucker or None)
 
 
@@ -179,14 +178,14 @@ def render_views(project: str, which: str = "print") -> dict:
 
 @server.tool()
 def cfs_status(drucker: str = "") -> dict:
-    """drucker='kobra-s1' zeigt die Plätze im ACE (T1A–T1D) und die externe Spule (EXT). Spulen im CFS: Platz (T1A…T4D), Werkzeug im G-Code (T0…), Material, Farbe, Restmenge %,
+    """drucker: 'hi' oder 'kobra-s1' (Plätze im ACE T1A–T1D, externe Spule EXT), leer = Voreinstellung. Spulen im CFS: Platz (T1A…T4D), Werkzeug im G-Code (T0…), Material, Farbe, Restmenge % (None = unbekannt) bzw. selbst erfasste Gramm (remain_g),
     plus passendes Creality-Print-Profil. Vor jeder Filamentwahl aufrufen."""
     def _c():
         from . import cfs as cfsmod
         from .slicer import slicer_cfg
         st = spools(drucker or None)
         try:
-            s = slicer_cfg(drucker=drucker or None)
+            s = slicer_cfg(drucker=drucker or default_printer())
         except Exception:
             s = {}
         for sl in st["slots"]:
@@ -199,10 +198,10 @@ def cfs_status(drucker: str = "") -> dict:
 @server.tool()
 def list_filaments(material_type: str = "", drucker: str = "") -> dict:
     """Alle Filamentprofile des Slicers für den Drucker (Name, Typ, filament_id, Hersteller).
-    drucker: 'hi' (Standard, Creality Print) oder 'kobra-s1' (OrcaSlicer).
+    drucker: 'hi' (Creality Print) oder 'kobra-s1' (OrcaSlicer), leer = Voreinstellung.
     material_type: z. B. 'PLA' oder 'PETG' zum Filtern."""
     from .slicer import filament_catalog
-    return _safe(filament_catalog, material_type or None, drucker or None)
+    return _safe(filament_catalog, material_type or None, drucker or default_printer())
 
 
 @server.tool()
@@ -239,16 +238,16 @@ def slice_gcode(project: str, material: str = "", quality: str = "", filament: s
 
 @server.tool()
 def printer_status(drucker: str = "") -> dict:
-    """drucker: 'hi' (Standard) oder 'kobra-s1'. Zustand des Druckers: state, Fortschritt %, Restzeit, Düse/Bett °C."""
+    """drucker: 'hi' oder 'kobra-s1', leer = Voreinstellung dieses Rechners. Zustand des Druckers: state, Fortschritt %, Restzeit, Düse/Bett °C."""
     return _safe(status, drucker or None)
 
 
 @server.tool()
-def printer_details() -> dict:
-    """Alles weitere, was Moonraker lesbar liefert: Kammer-/Zusatzsensoren, Lüfter, Filamentsensoren,
+def printer_details(drucker: str = "") -> dict:
+    """Alles weitere, was der Drucker lesbar liefert (am meisten der Hi über Moonraker): Kammer-/Zusatzsensoren, Lüfter, Filamentsensoren,
     Achsen/Position, Live-Geschwindigkeit und -Fluss, Druckstatistik (Summe, letzte Drucke), Kamera-URLs,
     System (CPU-Temperatur, Firmware). Rein lesend."""
-    return _safe(lambda: Moonraker().details())
+    return _safe(details, drucker or None)
 
 
 @server.tool()
@@ -293,7 +292,7 @@ def upload_and_print(approval_token: str) -> dict:
 
 @server.tool()
 def print_control(action: str, drucker: str = "") -> dict:
-    """Laufenden Druck steuern. action: 'pause' | 'resume' | 'cancel'. drucker leer = Hi, sonst z. B. 'kobra-s1'."""
+    """Laufenden Druck steuern. action: 'pause' | 'resume' | 'cancel'. drucker leer = Voreinstellung dieses Rechners."""
     if action not in ("pause", "resume", "cancel"):
         return {"ok": False, "error": "action muss pause, resume oder cancel sein"}
     return _safe(control, action, drucker or None)
@@ -302,7 +301,7 @@ def print_control(action: str, drucker: str = "") -> dict:
 @server.tool()
 def calibration_part(material: str, drucker: str = "") -> dict:
     """Projekt mit Toleranz-Testteil (Löcher Ø5/8/10, Stift Ø8, Block 20 mm) für ein Material anlegen."""
-    return _safe(calibration.create_calibration_project, material, drucker or None)
+    return _safe(calibration.create_calibration_project, material, drucker or default_printer())
 
 
 @server.tool()
@@ -310,13 +309,13 @@ def apply_calibration(material: str, block_x: float, block_y: float, block_z: fl
                       loch5: float, loch8: float, loch10: float, stift8: float,
                       gesamt_x: float = 0, gesamt_y: float = 0, platte_z: float = 0, stift_h: float = 0,
                       notes: str = "", drucker: str = "") -> dict:
-    """Gemessene Werte (mm) des Testteils eintragen; schreibt die Kalibrierung des Druckers (leer = Hi).
+    """Gemessene Werte (mm) des Testteils eintragen; schreibt die Kalibrierung des Druckers (leer = Voreinstellung).
     Optional (0 = nicht gemessen): gesamt_x/gesamt_y (Gesamtmasse 70 × 20), platte_z (4), stift_h (12).
     notes: Auffälligkeiten (z. B. dickere Ecken)."""
     vals = dict(block_x=block_x, block_y=block_y, block_z=block_z, loch5=loch5, loch8=loch8, loch10=loch10,
                 stift8=stift8, gesamt_x=gesamt_x, gesamt_y=gesamt_y, platte_z=platte_z, stift_h=stift_h)
     return _safe(calibration.apply_calibration, material, {k: v for k, v in vals.items() if v}, notes,
-                 drucker or None)
+                 drucker or default_printer())
 
 
 @server.tool()
@@ -329,12 +328,13 @@ def doctor() -> dict:
 
 @server.tool()
 def get_config(drucker: str = "") -> dict:
-    """Für ein Teil auf dem Kobra S1 drucker='kobra-s1' angeben (leer = Hi). Aktuelle Regeln, Toleranzen (inkl. Kalibrierung), Grenzen, Slicer-Auswahl und unter `bausteine`
+    """drucker: 'hi' oder 'kobra-s1', leer = Voreinstellung dieses Rechners. Aktuelle Regeln, Toleranzen (inkl. Kalibrierung), Grenzen, Slicer-Auswahl und unter `bausteine`
     alle CAD-Funktionen aus lib/ (Signatur + Kurzbeschreibung) – lib/*.py muss dafür nicht gelesen werden."""
     def _c():
         from .libref import lib_reference
-        c = load_config(drucker or None)
+        c = load_config(drucker or default_printer())
         c["drucker_verfuegbar"] = list_printers()
+        c["drucker_voreinstellung"] = default_printer()
         s = c.get("slicer", {})
         c["slicer"] = {k: s.get(k) for k in ("kind", "exe", "machine", "process", "filament")}
         c["bausteine"] = lib_reference()

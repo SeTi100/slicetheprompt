@@ -153,7 +153,10 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
 - **Kein Task-Polling:** Bei `run_command` für Tests `WaitMsBeforeAsync: 10000` nutzen. Läuft ein Befehl im Hintergrund, Turn beenden (System weckt automatisch auf) – nie `manage_task(status)` in einer Schleife aufrufen.
 
 ## Zweiter Drucker: Anycubic Kobra S1 mit ACE
-- Standard ist der Hi. Für den Kobra S1 `project_new(…, drucker="kobra-s1")` bzw. in spec.yaml `drucker: kobra-s1`,
+- Voreinstellung je Rechner: `config/lokal.yaml` → `standard_drucker` (nicht im Git; im Studio unten links wählbar).
+  Ohne diese Datei ist es der Hi. Werkzeuge ohne `drucker` meinen die Voreinstellung; `get_config` nennt sie unter
+  `drucker_voreinstellung`. Projekte ohne `drucker` in spec.yaml sind für den Hi.
+- Ausdrücklich wählen: `project_new(…, drucker="kobra-s1")` bzw. in spec.yaml `drucker: kobra-s1`,
   und `get_config(drucker="kobra-s1")` lesen. Bauraum 250 × 250 × 250, Profile und Grenzen in
   `config/drucker/kobra-s1/drucker.yaml`. Nach einem Wechsel des Druckers immer neu `build_and_check`.
 - Die Kalibrierung gilt je Drucker (`calibration_part`/`apply_calibration` mit `drucker`). Ohne Messung gelten für
@@ -166,7 +169,9 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
 - Druckstart wie beim Hi: Token aus `slice`, dann nach ausdrücklichem „drucken“ `upload_and_print`. Vorher bestätigen
   lassen, dass das Bett leer ist (die Düse tastet es bei jedem Start an). Meldet der Drucker keine klare Antwort, nie
   erneut starten, sondern am Drucker nachsehen lassen. Steuern: `print_control(…, drucker="kobra-s1")`.
-  Vorhandene Datei: `uv run slicetheprompt release DATEI --slot EXT --material PLA`. Ohne `drucker` ist immer der Hi gemeint.
+  Vorhandene Datei: `uv run slicetheprompt release DATEI --slot EXT --material PLA`.
+- Restfilament: Das ACE kennt es nur bei RFID-Spulen (`remain_pct`, sonst None). Der Nutzer kann im Studio Gramm
+  eintragen (`remain_g`, `config/spulen.yaml`); beim Druckstart über slicetheprompt wird der Verbrauch abgezogen.
 
 ## Mehrfarbig
 - model.py definiert `bodies = {"name": Körper, …}` statt `part`. Körper dürfen sich **nicht

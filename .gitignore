@@ -18,4 +18,6 @@ projects/*/out/
 !projects/*/out/.gitkeep
 projects/*/history/
 config/preise.yaml
+config/lokal.yaml
+config/spulen.yaml
 config/usage_calibration.yaml

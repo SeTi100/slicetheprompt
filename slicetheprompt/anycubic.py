@@ -209,8 +209,9 @@ class KobraLan:
             raise PrinterOffline(f"Verbindung zum Drucker unter {self.host} abgebrochen ({type(exc).__name__})") from None
 
     # ---- Abfragen
-    def abfragen(self, *arten: str, warten: float = 5.0) -> dict[str, dict]:
-        """Berichte der genannten Arten ({Art: data}). Arten ohne Antwort fehlen im Ergebnis."""
+    def abfragen(self, *arten: str, warten: float = 5.0, pflicht: tuple[str, ...] | None = None) -> dict[str, dict]:
+        """Berichte der genannten Arten ({Art: data}). Arten ohne Antwort fehlen im Ergebnis.
+        pflicht: sind diese da, wird nicht länger auf die übrigen gewartet."""
         for a in arten:
             if a not in _ABFRAGEN:
                 raise ValueError(f"Unbekannte Abfrage '{a}'")
@@ -221,7 +222,7 @@ class KobraLan:
             for art, n in berichte(warten):
                 if art in arten and isinstance(n.get("data"), dict):
                     out[art] = n["data"]
-                if len(out) == len(arten):
+                if set(pflicht or arten) <= set(out):
                     break
         return out
 
@@ -230,6 +231,13 @@ class KobraLan:
         if info is None:
             raise PrinterError("Drucker hat nicht auf die Statusabfrage geantwortet")
         return parse_info(info)
+
+    def uebersicht(self) -> tuple[dict, dict]:
+        """(status, ace) mit nur einer Anmeldung. Die externe Spule meldet nicht jede Firmware: nicht darauf warten."""
+        r = self.abfragen("extfilbox", "info", "multiColorBox", pflicht=("info", "multiColorBox"))
+        if "info" not in r:
+            raise PrinterError("Drucker hat nicht auf die Statusabfrage geantwortet")
+        return parse_info(r["info"]), parse_ace(r.get("multiColorBox"), r.get("extfilbox"))
 
     def ace(self) -> dict:
         r = self.abfragen("multiColorBox", "extfilbox")
@@ -354,7 +362,9 @@ def parse_ace(box: dict | None, extern: dict | None = None) -> dict:
             if not isinstance(i, int) or not 0 <= i < 4:
                 continue
             slots.append({"slot": f"T{nr + 1}{'ABCD'[i]}", "tool": i, **_spule(s),
-                          "remain_pct": s.get("consumables_percent") if s.get("type") else None})
+                          # Ohne RFID-Kennung kennt das ACE die Restmenge nicht und meldet 0
+                          "remain_pct": (s.get("consumables_percent") or (0 if s.get("sku") else None))
+                          if s.get("type") and s.get("consumables_percent") is not None else None})
     slots.sort(key=lambda s: s["tool"])
     ext = _spule(extern) if extern and extern.get("type") and extern.get("loaded", 1) else None
     erste = boxen[0] if boxen else {}
