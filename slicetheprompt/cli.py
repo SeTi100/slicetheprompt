@@ -44,6 +44,36 @@ def write_client_configs() -> list[str]:
     return done
 
 
+def cmd_setup_drucker(a) -> int:
+    """Slicer für einen weiteren Drucker einrichten und ein- und zweifarbig testen (ohne Verbindung zum Drucker)."""
+    from .config import STATE_DIR, load_config
+    from .slicer import gcode_info, gcode_safety, setup_slicer, slice_model, slice_stl
+    from .stlio import read_stl
+    from .threemf import write_multipart_3mf
+    cfg = load_config(a.drucker)
+    s = setup_slicer(a.exe, drucker=a.drucker)
+    print(f"{cfg['printer']['name']}: {s['machine']}\n  Programm: {s['exe']}\n  Filamentprofile: {len(s['catalog'])}")
+    test = STATE_DIR / "test" / a.drucker
+    cube = _cube_stl(test / "cube20.stl")
+    t = read_stl(cube)
+    base, top = t.copy(), t.copy()
+    base[:, :, 2] *= 0.25
+    top[:, :, 2] = top[:, :, 2] * 0.1 + 5.0
+    f3 = write_multipart_3mf(test / "multi.3mf", [("sockel", base, 1), ("deckel", top, 2)])
+    fil = s["files"]["filament"]["pla"]
+    ok = True
+    for titel, res, soll in (
+            ("einfarbig", lambda: slice_stl(cube, "pla", outdir=test / "slice", drucker=a.drucker), {0: "PLA"}),
+            ("zweifarbig", lambda: slice_model(f3, [fil, fil], outdir=test / "slice_multi", drucker=a.drucker),
+             {0: "PLA", 1: "PLA"})):
+        gi = gcode_info(res()["gcode"])
+        probs = gcode_safety(gi, cfg, "pla", expected_tools=soll)
+        ok = ok and not probs
+        print(f"  Test {titel}: {gi['time']}, {gi['filament_g']} g, Düse {gi['max_nozzle_temp']:.0f} °C, Bett "
+              f"{gi['max_bed_temp']:.0f} °C, {gi['tool_changes']} Wechsel – " + ("; ".join(probs) or "Prüfung ok"))
+    return 0 if ok else 1
+
+
 def cmd_setup(a) -> int:
     from .config import STATE_DIR, load_config
     from .moonraker import Moonraker, PrinterError
@@ -145,18 +175,21 @@ def main(argv=None) -> int:
     s = sub.add_parser("setup", help="Slicer/Profile einrichten, Drucker testen, .mcp.json schreiben")
     s.add_argument("--exe", help="Pfad zu CrealityPrint.exe oder orca-slicer.exe")
     s.add_argument("--keep-selection", action="store_true", help="Profilnamen aus slicer.yaml beibehalten")
+    s.add_argument("--drucker", default=None, help="weiterer Drucker, z. B. kobra-s1 (Standard: hi)")
 
     sub.add_parser("doctor", help="Drucker, CFS, Slicer und CAD prüfen (richtet den Slicer bei Bedarf ein)")
     s = sub.add_parser("install", help="slicetheprompt in einen KI-Client eintragen")
     s.add_argument("client", choices=["claude-desktop", "claude-code", "codex", "antigravity"])
     s.add_argument("--force", action="store_true", help="auch wenn die Claude-App läuft")
     s.add_argument("--config", help="Pfad zur Konfigurationsdatei des Clients (Claude Desktop: Einstellungen → Entwickler)")
-    sub.add_parser("config", help="Regeln, Toleranzen und CAD-Bausteine (wie get_config)")
+    s = sub.add_parser("config", help="Regeln, Toleranzen und CAD-Bausteine (wie get_config)")
+    s.add_argument("--drucker", default=None)
     sub.add_parser("projects", help="Projekte auflisten")
     s = sub.add_parser("new", help="Projekt anlegen")
     s.add_argument("name")
     s.add_argument("--material", default="pla")
     s.add_argument("--desc", default="")
+    s.add_argument("--drucker", default=None, help="hi oder kobra-s1 (leer = Voreinstellung dieses Rechners)")
     for name in ("build", "check"):
         s = sub.add_parser(name)
         s.add_argument("project")
@@ -197,11 +230,15 @@ def main(argv=None) -> int:
     s.add_argument("project")
     s.add_argument("--filament")
     s.add_argument("--profile")
-    sub.add_parser("cfs", help="Spulen im CFS anzeigen")
-    s = sub.add_parser("filaments", help="Filamentprofile für den Hi auflisten")
+    s = sub.add_parser("cfs", help="Spulen im CFS bzw. ACE anzeigen")
+    s.add_argument("--drucker", default=None)
+    s = sub.add_parser("filaments", help="Filamentprofile eines Druckers auflisten")
     s.add_argument("--type")
-    sub.add_parser("status")
-    sub.add_parser("details", help="Weitere Druckerinfos: Sensoren, Lüfter, Statistik, Kamera, System")
+    s.add_argument("--drucker", default=None)
+    s = sub.add_parser("status")
+    s.add_argument("--drucker", default=None, help="hi oder kobra-s1 (leer = Voreinstellung dieses Rechners)")
+    s = sub.add_parser("details", help="Weitere Druckerinfos: Sensoren, Lüfter, Statistik, Kamera, System")
+    s.add_argument("--drucker", default=None)
     s = sub.add_parser("kosten", help="Druckkosten des zuletzt gesliceten G-Codes")
     s.add_argument("project")
     s = sub.add_parser("preis", help="Rollenpreise: list | set NAME [--preis] [--url] … | delete NAME | refresh")
@@ -214,13 +251,21 @@ def main(argv=None) -> int:
         s.add_argument(f"--{f}")
     s = sub.add_parser("print", help="G-Code mit Freigabe-Token hochladen und starten")
     s.add_argument("token")
+    s = sub.add_parser("release", help="Vorhandenen G-Code für den Kobra S1 prüfen und Freigabe-Token ausstellen")
+    s.add_argument("path")
+    s.add_argument("--drucker", default="kobra-s1")
+    s.add_argument("--slot", default="EXT", help="EXT (externe Spule) oder T1A–T1D")
+    s.add_argument("--material", default="", help="Material der externen Spule, falls der Drucker sie nicht meldet")
     for name in ("cancel", "pause", "resume"):
-        sub.add_parser(name)
+        s = sub.add_parser(name)
+        s.add_argument("--drucker", default=None)
     s = sub.add_parser("calib", help="Kalibrier-Testteil anlegen")
     s.add_argument("material")
+    s.add_argument("--drucker", default=None)
     s = sub.add_parser("applycal", help="Messwerte eintragen: block_x=20.1 loch5=4.8 …")
     s.add_argument("material")
     s.add_argument("values", nargs="+")
+    s.add_argument("--drucker", default=None)
 
     s = sub.add_parser("ui", help="SliceThePrompt (lokales 3D-Inspektions- & Markierungs-GUI) starten")
     s.add_argument("--project", default=None, help="Direkt dieses Projekt öffnen")
@@ -267,9 +312,13 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "setup":
-            return cmd_setup(a)
+            from .config import STANDARD_DRUCKER, printer_id
+            a.drucker = printer_id(a.drucker)
+            return cmd_setup(a) if a.drucker == STANDARD_DRUCKER else cmd_setup_drucker(a)
         from . import calibration, jobs, pipeline
-        from .moonraker import Moonraker
+        from .config import default_printer
+        if getattr(a, "drucker", "") is None:
+            a.drucker = default_printer()
         if a.cmd == "doctor":
             from .doctor import run_doctor
             res = run_doctor()
@@ -281,13 +330,13 @@ def main(argv=None) -> int:
         elif a.cmd == "config":
             from .config import load_config
             from .libref import lib_reference
-            c = load_config()
+            c = load_config(a.drucker)
             c.pop("slicer", None)
             _out({**c, "bausteine": lib_reference()})
         elif a.cmd == "projects":
             _out(pipeline.list_projects())
         elif a.cmd == "new":
-            _out(pipeline.new_project(a.name, a.material, a.desc))
+            _out(pipeline.new_project(a.name, a.material, a.desc, a.drucker))
         elif a.cmd == "build":
             _out(pipeline.build(a.project))
         elif a.cmd == "check":
@@ -330,20 +379,32 @@ def main(argv=None) -> int:
             r.pop("cfs", None)
             _out(r)
         elif a.cmd == "cfs":
-            st = Moonraker().cfs()
+            from .printers import spools
+            st = spools(a.drucker)
+
+            def rest(sl: dict) -> str:
+                if sl["remain_pct"] is not None:
+                    return f"{sl['remain_pct']} %"
+                return f"ca. {sl['remain_g']} g" if "remain_g" in sl else "Rest unbekannt"
             for sl in st["slots"]:
                 print(f"{sl['slot']}  T{sl['tool']}  " + (f"{sl['type']:5s} {sl['color']} {sl['color_name']:8s} "
-                      f"{sl['remain_pct']} %  Code {sl['code']}" if sl["loaded"] else "leer"))
+                      f"{rest(sl)}  Code {sl['code']}" if sl["loaded"] else "leer"))
+            if (ext := st.get("external")) and "color_name" in ext:
+                print(f"EXT  –   {ext['type']} {ext['color']} {ext['color_name']}")
+            if a.drucker != "hi" and not st["slots"] and not st.get("external"):
+                print("Drucker meldet kein ACE und keine externe Spule")
             if not st["map_identity"]:
                 print("Hinweis: Platzzuordnung (map) ist umgestellt")
         elif a.cmd == "filaments":
             from .slicer import filament_catalog
-            for f in filament_catalog(a.type):
+            for f in filament_catalog(a.type, a.drucker):
                 print(f"{f['type']:6s} {f['filament_id']:7s} {f['name']}")
         elif a.cmd == "status":
-            _out(Moonraker().status())
+            from .printers import status
+            _out(status(a.drucker))
         elif a.cmd == "details":
-            _out(Moonraker().details())
+            from .printers import details
+            _out(details(a.drucker))
         elif a.cmd == "kosten":
             from .kosten import for_project
             _out(for_project(a.project))
@@ -361,13 +422,16 @@ def main(argv=None) -> int:
         elif a.cmd == "print":
             _out(jobs.print_gcode(a.token))
         elif a.cmd in ("cancel", "pause", "resume"):
-            getattr(Moonraker(), a.cmd)()
-            _out({"ok": True, "action": a.cmd})
+            from .printers import control
+            _out(control(a.cmd, a.drucker))
+        elif a.cmd == "release":
+            _out(jobs.release_gcode(a.path, a.drucker, a.slot, a.material))
         elif a.cmd == "calib":
-            _out(calibration.create_calibration_project(a.material))
+            _out(calibration.create_calibration_project(a.material, a.drucker))
         elif a.cmd == "applycal":
             vals = dict(v.split("=", 1) for v in a.values)
-            _out(calibration.apply_calibration(a.material, {k: float(x.replace(",", ".")) for k, x in vals.items()}))
+            _out(calibration.apply_calibration(a.material, {k: float(x.replace(",", ".")) for k, x in vals.items()},
+                                               drucker=a.drucker))
         elif a.cmd == "ui":
             from .ui_server import serve_ui
             return serve_ui(port=a.port, project=a.project, open_browser=not a.no_browser)

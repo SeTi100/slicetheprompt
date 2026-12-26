@@ -23,8 +23,8 @@ Der Nutzer ist kein CAD-Profi: erkläre Masse und Annahmen in Alltagssprache.
 - Abläufe: `teil`, `drucken`, `kalibrieren`, `status`, `schablone`, `baugruppe` (Claude Code: `.claude/commands/`,
   andere: `.agents/skills/` – Änderungen in beiden nachziehen).
 - CAD: **build123d** (Python, OpenCascade). Bausteine mit Toleranzen in `lib/parts.py`, Zahnräder in
-  `lib/gears.py`. `get_config` listet unter `bausteine` alle Funktionen mit Kurzbeschreibung –
-  die Dateien dafür **nicht** extra lesen.
+  `lib/gears.py`, Messen in `lib/measure.py`. `get_config` listet unter `bausteine` alle Funktionen
+  mit Kurzbeschreibung – die Dateien dafür **nicht** extra lesen.
 
 ## Feste Regeln
 1. Vor jedem neuen Teil `get_config` aufrufen. Regeln und Toleranzen dort (inkl. Kalibrierung aus
@@ -152,6 +152,27 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
    `out/render.png` des Teils (und bei Kollisionen/Lageänderungen der Baugruppe) mit `read_file` ansehen und Ergebnis knapp melden.
 - **Kein Task-Polling:** Bei `run_command` für Tests `WaitMsBeforeAsync: 10000` nutzen. Läuft ein Befehl im Hintergrund, Turn beenden (System weckt automatisch auf) – nie `manage_task(status)` in einer Schleife aufrufen.
 
+## Zweiter Drucker: Anycubic Kobra S1 mit ACE
+- Voreinstellung je Rechner: `config/lokal.yaml` → `standard_drucker` (nicht im Git; im Studio unten links wählbar).
+  Ohne diese Datei ist es der Hi. Werkzeuge ohne `drucker` meinen die Voreinstellung; `get_config` nennt sie unter
+  `drucker_voreinstellung`. Projekte ohne `drucker` in spec.yaml sind für den Hi.
+- Ausdrücklich wählen: `project_new(…, drucker="kobra-s1")` bzw. in spec.yaml `drucker: kobra-s1`,
+  und `get_config(drucker="kobra-s1")` lesen. Bauraum 250 × 250 × 250, Profile und Grenzen in
+  `config/drucker/kobra-s1/drucker.yaml`. Nach einem Wechsel des Druckers immer neu `build_and_check`.
+- Die Kalibrierung gilt je Drucker (`calibration_part`/`apply_calibration` mit `drucker`). Ohne Messung gelten für
+  den S1 Startwerte: bei Passungen darauf hinweisen und eine Schablone vorschlagen.
+- Gesliced wird mit OrcaSlicer (ab 2.5; Einrichtung und Test: `uv run slicetheprompt setup --drucker kobra-s1`).
+  `fein` und `grob` sind aus dem 0.20-Profil abgeleitet. Angenommen ist die strukturierte PEI-Platte.
+- Lesen geht im LAN-Modus: `printer_status(drucker="kobra-s1")`, `cfs_status(drucker="kobra-s1")` (ACE-Plätze
+  T1A–T1D und externe Spule `EXT`). `slice` wählt daraus die Spule; fest mit `filament: T1C` oder `filament: EXT`.
+  Ist der Drucker nicht erreichbar, werden Farben der Reihe nach verteilt: dem Nutzer zeigen, was wo liegen muss.
+- Druckstart wie beim Hi: Token aus `slice`, dann nach ausdrücklichem „drucken“ `upload_and_print`. Vorher bestätigen
+  lassen, dass das Bett leer ist (die Düse tastet es bei jedem Start an). Meldet der Drucker keine klare Antwort, nie
+  erneut starten, sondern am Drucker nachsehen lassen. Steuern: `print_control(…, drucker="kobra-s1")`.
+  Vorhandene Datei: `uv run slicetheprompt release DATEI --slot EXT --material PLA`.
+- Restfilament: Das ACE kennt es nur bei RFID-Spulen (`remain_pct`, sonst None). Der Nutzer kann im Studio Gramm
+  eintragen (`remain_g`, `config/spulen.yaml`); beim Druckstart über slicetheprompt wird der Verbrauch abgezogen.
+
 ## Mehrfarbig
 - model.py definiert `bodies = {"name": Körper, …}` statt `part`. Körper dürfen sich **nicht
   überschneiden**: Einlage aus dem Grundkörper abziehen (`grund = grund - einlage`). slicetheprompt misst
@@ -185,6 +206,9 @@ bb = part.bounding_box()                                  # bb.size.X / .Y / .Z,
 - Schrift: `extrude(Text("ABC", font_size=8, align=(Align.CENTER, Align.CENTER)), amount=0.6)`.
 - Kanten wählen: `part.edges().filter_by(Axis.Z)`, `.group_by(Axis.Z)[-1]` (oberste Ebene),
   `.filter_by_position(Axis.Z, z0, z1)`; Flächen: `part.faces().sort_by(Axis.Z)[-1]`.
+- Ist-Werte für `checks` mit `lib.measure` messen (`from lib.measure import *`), keine eigenen Messskripte:
+  `gaps_along(part, (0, 0, 10), "X")` → Spalte/Innenmasse `[(von, bis), …]`, `find_holes(part, hole_d(3.2))` →
+  Loch-Ø und Lochmitten, `section_size(part, z, near=(x, y))` → Aussen-Ø, Breite.
 - Hohlkörper: `offset(part, amount=-2, openings=part.faces().sort_by(Axis.Z)[-1])`.
 - `fillet`/`chamfer` scheitern bei zu grossen Radien → Radius verkleinern statt weglassen.
 - Fallen: `Polygon`-Punkte gegen den Uhrzeiger angeben (sonst zeigt die Fläche nach −Z und `extrude` geht nach

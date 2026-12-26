@@ -12,13 +12,14 @@ Ausrichtung: Unterseite auf z = 0, Mitte auf x = y = 0, sofern nicht anders ange
 from __future__ import annotations
 
 import math
+import os
 
 from build123d import (Align, Axis, Box, Circle, Cone, Cylinder, Line, Pos, RegularPolygon, ThreePointArc, Vector,
                        Wire, chamfer, extrude, make_face, offset)
 
 from slicetheprompt.config import load_config
 
-_CFG = load_config()
+_CFG = load_config(os.environ.get("SLICETHEPROMPT_DRUCKER"))   # vom Build gesetzt: Drucker aus spec.yaml
 _MATERIAL = _CFG.get("default_material", "pla")
 WARNINGS: list[str] = []          # wird vom Build in build.json übernommen
 FEATURES: list[dict] = []         # semantisches Feature-Tagging
@@ -370,4 +371,4 @@ def stencil(part, z=0.0, height: float = 2.0, gap: float = 5.0):
 
 
 _NAMES = dir()
-__all__ = [n for n in _NAMES if not n.startswith("_") and n not in ("annotations", "math", "load_config")]
+__all__ = [n for n in _NAMES if not n.startswith("_") and n not in ("annotations", "math", "os", "load_config")]

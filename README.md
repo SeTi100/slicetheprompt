@@ -420,6 +420,8 @@ slicetheprompt liest das CFS über Moonraker: Platz (T1A–T4D), Material, Farbe
 | --- | --- |
 | `AGENTS.md` | Arbeitsregeln für alle Agenten (Claude Code, Codex, Antigravity, …) |
 | `CLAUDE.md` | bindet `AGENTS.md` ein, dazu Claude-spezifische Hinweise |
+| `config/lokal.yaml` | Voreingestellter Drucker dieses PCs, im Studio unten links gewählt (nicht im Git; ohne Datei: Creality Hi) |
+| `config/spulen.yaml` | Selbst eingetragenes Restfilament für Spulen ohne RFID (nicht im Git) |
 | `config/printer.yaml` | Drucker-IP, Bauraum, Geometrie-Regeln, Toleranzen, Temperaturgrenzen |
 | `config/calibration.yaml` | gemessene Toleranzen (nach `/kalibrieren`) |
 | `config/slicer.yaml`, `config/slicer/` | gewählte Creality-Print-Profile (vom Setup erzeugt) |

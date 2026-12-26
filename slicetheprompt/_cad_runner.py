@@ -13,6 +13,7 @@ Vertrag für model.py:
 from __future__ import annotations
 
 import json
+import os
 import re
 import runpy
 import sys
@@ -206,6 +207,7 @@ def main() -> int:
     except Exception as exc:  # Fehler strukturiert an Claude zurückgeben
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["traceback"] = traceback.format_exc(limit=8)
+    result["drucker"] = os.environ.get("SLICETHEPROMPT_DRUCKER") or "hi"   # Toleranzen dieses Druckers stecken im Teil
     result["seconds"] = round(time.time() - t0, 2)
     (out / "build.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False))

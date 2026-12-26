@@ -36,8 +36,10 @@ def _mesh_xml(obj_id: int, tris: np.ndarray) -> str:
 
 
 def write_multipart_3mf(path: str | Path, bodies: list[tuple[str, np.ndarray, int]],
-                        object_name: str = "teil") -> Path:
-    """bodies: [(name, Dreiecke (n,3,3) in Bettkoordinaten, extruder 1-basiert), …]"""
+                        object_name: str = "teil", settings: dict[str, dict] | None = None) -> Path:
+    """bodies: [(name, Dreiecke (n,3,3) in Bettkoordinaten, extruder 1-basiert), …]
+    settings: {name: {Slicer-Schlüssel: Wert}} – Prozess-Einstellungen nur für diesen Teilkörper."""
+    settings = settings or {}
     path = Path(path)
     parent_id = len(bodies) + 1
     objects_model = (
@@ -65,7 +67,9 @@ def write_multipart_3mf(path: str | Path, bodies: list[tuple[str, np.ndarray, in
         f'<metadata key="name" value={quoteattr(name)}/>'
         f'<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>'
         f'<metadata key="extruder" value="{int(ext)}"/>'
-        f'</part>' for i, (name, _, ext) in enumerate(bodies))
+        + "".join(f'<metadata key={quoteattr(str(k))} value={quoteattr(str(v))}/>'
+                  for k, v in settings.get(name, {}).items())
+        + '</part>' for i, (name, _, ext) in enumerate(bodies))
     first_ext = int(bodies[0][2])
     model_settings = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>'

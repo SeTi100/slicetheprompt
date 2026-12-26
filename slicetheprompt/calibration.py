@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from statistics import mean
 
-from .config import CALIBRATION_YAML, _read_yaml, load_config, material_cfg, write_yaml
+from .config import STANDARD_DRUCKER, _read_yaml, calibration_yaml, load_config, material_cfg, printer_id, write_yaml
 from .pipeline import new_project
 
 CAL_MODEL = '''\
@@ -31,8 +31,10 @@ NOMINAL = {"block_x": 20.0, "block_y": 20.0, "block_z": 10.0, "loch5": 5.0, "loc
            "stift8": 8.0}
 
 
-def create_calibration_project(material: str) -> dict:
-    p = new_project(f"kalibrierung-{material}", material, "Toleranz-Testteil")
+def create_calibration_project(material: str, drucker: str | None = None) -> dict:
+    name = printer_id(drucker)
+    suffix = "" if name == STANDARD_DRUCKER else f"-{name}"
+    p = new_project(f"kalibrierung-{material}{suffix}", material, "Toleranz-Testteil", name)
     from pathlib import Path
     Path(p["model"]).write_text(CAL_MODEL, encoding="utf-8")
     spec = Path(p["spec"])
@@ -45,13 +47,16 @@ def create_calibration_project(material: str) -> dict:
 EXTRA_NOMINAL = {"gesamt_x": 70.0, "gesamt_y": 20.0, "platte_z": 4.0, "stift_h": 12.0}
 
 
-def apply_calibration(material: str, measured: dict[str, float], notes: str = "") -> dict:
-    """Messwerte des Testteils auswerten und config/calibration.yaml schreiben.
+def apply_calibration(material: str, measured: dict[str, float], notes: str = "",
+                      drucker: str | None = None) -> dict:
+    """Messwerte des Testteils auswerten und die Kalibrierung des Druckers schreiben
+    (Hi: config/calibration.yaml, sonst config/drucker/<name>/kalibrierung.yaml).
 
     Pflicht: block_x, block_y, block_z, loch5, loch8, loch10, stift8.
     Optional: gesamt_x, gesamt_y (Gesamtmasse 70 × 20), platte_z (4), stift_h (12).
     Positive Abweichung = gedruckt grösser als modelliert."""
-    cfg = load_config()
+    cfg = load_config(drucker)
+    ziel = calibration_yaml(drucker)
     mat = material_cfg(cfg, material)["name"]
     missing = [k for k in NOMINAL if k not in measured]
     if missing:
@@ -69,7 +74,7 @@ def apply_calibration(material: str, measured: dict[str, float], notes: str = ""
     z = [dev[k] for k in ("block_z", "platte_z", "stift_h") if k in dev]
     z_dev = round(mean(z), 3)
     accuracy = round(max(abs(v) for v in dev.values()), 3)
-    cal = _read_yaml(CALIBRATION_YAML)
+    cal = _read_yaml(ziel)
     cal.setdefault("materials", {})
     entry = cal["materials"].get(mat, {})
     entry.update({"hole_add": max(hole_add, 0.0), "pin_sub": pin_sub, "outer_offset": outer,
@@ -79,5 +84,5 @@ def apply_calibration(material: str, measured: dict[str, float], notes: str = ""
     if notes:
         hist["notes"] = notes
     cal.setdefault("history", []).append(hist)
-    write_yaml(CALIBRATION_YAML, cal, header="Von 'slicetheprompt applycal' geschrieben. Überlagert printer.yaml.")
-    return {"material": mat, "deviation_mm": dev, "new": entry}
+    write_yaml(ziel, cal, header="Von 'slicetheprompt applycal' geschrieben. Überlagert printer.yaml.")
+    return {"material": mat, "drucker": cfg["drucker"], "deviation_mm": dev, "new": entry}

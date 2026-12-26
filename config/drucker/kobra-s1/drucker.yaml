@@ -1,0 +1,42 @@
+# Anycubic Kobra S1 mit ACE (4 Plätze). Einschalten je Projekt: spec.yaml → drucker: kobra-s1
+#
+# Überlagert config/printer.yaml: `printer` und `limits` gelten hier vollständig (nichts vom Hi übernommen),
+# alles andere (rules, Start-Toleranzen, kosten) kommt aus printer.yaml, soweit unten nichts steht.
+# Messwerte des S1 landen in kalibrierung.yaml in diesem Ordner; die Kalibrierung des Hi gilt hier nie.
+
+printer:
+  name: Anycubic Kobra S1
+  host: 192.168.1.36        # LAN-Modus am Drucker eingeschaltet; leer = keine Abfrage
+  verbindung: lan           # lan = Druckstart über den LAN-Modus; datei = G-Code nur als Datei
+  nozzle: 0.4
+  bed: {x: 250, y: 250, z: 250}
+  usable: {x: 240, y: 240, z: 240}   # mit Rand zum Bauraum
+  werkzeuge: 4              # ACE-Plätze T1A–T1D
+
+limits:                     # harte Grenzen, G-Code darüber wird nicht freigegeben
+  max_nozzle_temp: 260      # Drucker kann 320; für PLA/PETG reicht das
+  max_bed_temp: 85          # Drucker kann 120
+
+rules:
+  max_part_xy: [240, 240]
+
+slicer_auswahl:             # genaue Profilnamen, damit nie ein Profil des S1 Max erwischt wird
+  programm: orca
+  hersteller: Anycubic      # Profilpaket von OrcaSlicer
+  machine: Anycubic Kobra S1 0.4 nozzle
+  # OrcaSlicer liefert nur das 0.20-Profil; fein und grob entstehen daraus mit anderer Schichthöhe
+  process: 0.20mm Standard @Anycubic Kobra S1 0.4 nozzle
+  schichthoehen: {fein: 0.12, standard: 0.20, grob: 0.28}
+  process_zusatz:
+    curr_bed_type: Textured PEI Plate   # ohne Angabe heizt OrcaSlicer das Bett bei PLA nur auf 35 °C
+    # Bügelwerte aus der Testmatrix vom 25.12.2026 (weisses PLA). Gebügelt wird nur, wenn ein Teil in spec.yaml
+    # → slicer_je_koerper ironing_type: top setzt.
+    ironing_flow: 10%
+    ironing_speed: 100
+    # Nach dem Benchy vom 25.12.2026 (Unterseite wellig, Lücken in der Deckfläche); Wirkung noch nicht im Druck geprüft
+    initial_layer_speed: 30          # Profil: 50
+    initial_layer_infill_speed: 50   # Profil: 80
+    top_surface_speed: 100           # Profil: 200
+  filament:
+    pla: Anycubic PLA @Anycubic Kobra S1 0.4 nozzle
+    petg: Anycubic PETG @Anycubic Kobra S1 0.4 nozzle
