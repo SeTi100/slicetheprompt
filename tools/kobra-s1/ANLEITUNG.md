@@ -14,7 +14,7 @@ Der Drucker wird unter `printer.host` aus `config/drucker/kobra-s1/drucker.yaml`
 | **PLA** | keine Nachbearbeitung. Datei aus dem Slicer als `NAME_slotN.gcode` in `out/` legen |
 
 - `EIN.gcode` ist die **unbearbeitete** Datei aus `uv run slicetheprompt slice <projekt>`. `NAME` ohne Endung, ohne `v5`, ohne `slot`.
-- Ergebnis im selben Ordner: `NAME_v5s2_slot1.gcode` (schneller Start) oder `NAME_v5_slot1.gcode` (langsamer Start, lädt selbst).
+- Ergebnis im selben Ordner: `NAME_v5s3_slot1.gcode` (schneller Start) oder `NAME_v5_slot1.gcode` (langsamer Start, lädt selbst).
 - Meldet das Skript ABBRUCH: nichts von Hand ändern, keine Prüfung ausbauen, sondern dem Nutzer die Meldung zeigen.
 - Nach jedem neuen Slicen neu ausführen, mit neuem Namen.
 
@@ -25,8 +25,14 @@ Startzeit: schneller Start rund 2 min (vorgeheizt), langsamer Start mindestens 6
 ## Drucken
 1. Der Nutzer startet selbst: `Druckfenster.cmd` öffnen, Datei wählen, „Vorheizen“, „Das Bett ist frei“ anhaken, „Drucken“.
 2. Ein Agent startet nur, wenn der Nutzer für genau diese Datei „drucken“ **und** „Bett frei“ geschrieben hat:
-   `uv run --no-sync python tools/kobra-s1/druck_start.py --datei NAME_v5s2_slot1.gcode --sha ERSTE_8_ZEICHEN --bett-frei`
+   `uv run --no-sync python tools/kobra-s1/druck_start.py --datei NAME_v5s3_slot1.gcode --sha ERSTE_8_ZEICHEN --bett-frei`
 3. Genau ein Versuch. Bei unklarer Antwort nie wiederholen, sondern am Drucker nachsehen lassen.
+
+## Bett neu messen (abschaltbar, Voreinstellung aus)
+Haken „Vorher Bett neu messen“ im Druckfenster oder `druck_start.py … --nivellieren`. Vor dem Start: Bett auf Drucktemperatur,
+7 x 7 Punkte messen (`ROUND_PROBE_COUNT=7`, rund 5 min), `SAVE_CONFIG`, dann prüfen, ob der Drucker genau die neuen Werte zeigt.
+Nur dann wird gedruckt. Die Düse muss sauber sein, sonst sind die Werte falsch. Misst der Drucker nicht (bricht nach wenigen
+Sekunden ab), ihn aus- und wieder einschalten. Die Nivellierung am Display misst nur 5 x 5 und überschreibt das 7 x 7-Mesh.
 
 ## Verboten
 - Dateien mit schnellem Start (`v5s…`) anders starten: nicht über Mainsail, Fluidd, das Druckerdisplay, `slicetheprompt print` oder `upload_and_print`.
@@ -45,7 +51,8 @@ Bett auf Zieltemperatur und Düse auf 140 °C, X und Y nullen, Rest abstreifen, 
 Startlinie, Spirale, Teil. Gemessen am 30.12.2026: 2 min 8 s bis zum Teil statt rund 6 min.
 
 - **Höhe:** `petg_datei_v5.py` hebt um 0,08 mm an, `schnellstart.py` um weitere 0,07 mm (das machte sonst `G9111`). Summe 0,15 mm, Wert des schönsten PETG-Drucks.
-- **Spirale** (Mitte X128 Y7,5, Durchmesser 11 mm): baut Druck in der Düse auf, weil am Druckende 10 mm zurückgezogen werden. Das Teil muss vorne Platz lassen,
+- **Startlinie und Spirale** (Mitte X128 Y7,5, Durchmesser 11 mm): zweilagig in einem Zug und gleich hoch wie das Teil, damit man alles an der Spirale abziehen kann.
+  Einlagig (`v5s2`) blieb es auf der Platte kleben. Die Spirale baut Druck in der Düse auf, weil am Druckende 10 mm zurückgezogen werden. Das Teil muss vorne Platz lassen,
   bei X115 bis 141 also hinter Y15 liegen. Sonst bricht das Skript ab: Teil auf der Platte nach hinten schieben und neu slicen.
 - **Warmes Bett:** `M190` wartet auch, wenn das Bett zu warm ist (nach dem Vorheizen 72 bis 73 statt 70 °C, kostete rund 1:45 min). Ist das Bett beim Start
   schon warm, ersetzen Druckfenster und `druck_start.py` es beim Hochladen durch `M140`. Die Datei auf dem PC und ihre Kennung bleiben gleich.
@@ -70,11 +77,14 @@ Bricht `git pull` ab, weil lokale Änderungen überschrieben würden: nichts ver
 | `petg_datei_v5.py` | Startlinie, Höhe, Abkühlen und Reinigen am Ende |
 | `schnellstart.py` | ersetzt `G9111` |
 | `Druckfenster.cmd`, `druck_fenster.pyw`, `vorheizen.py`, `reinigen.py` | Fenster für den Nutzer |
+| `nivellieren.py` | Bett neu messen, speichern, prüfen (vom Fenster und `druck_start.py` aufgerufen) |
 | `druck_start.py` | prüft und startet genau einmal |
 
 ## Stand der Prüfung
 - Am Drucker bewährt: schneller Start `v5s1` und Vorheizen (je ein Druck, PETG, 30.12.2026).
-- Noch nicht gedruckt: die Spirale (`v5s2`). Bis zum ersten guten Druck den Nutzer bitten, beim Start zuzuschauen.
+- Gedruckt, aber Startspuren kaum ablösbar: `v5s2` (einlagige Spirale).
+- Noch nicht gedruckt: die zweilagige Startspur (`v5s3`). Bis zum ersten guten Druck den Nutzer bitten, beim Start zuzuschauen.
+- Noch nicht am Drucker gelaufen: „Vorher Bett neu messen“ aus dem Druckfenster (dieselben Befehle liefen am 30.12.2026 einzeln).
 - PLA mit schnellem Start gibt es noch nicht.
 
 ## Zurück zum alten Ablauf

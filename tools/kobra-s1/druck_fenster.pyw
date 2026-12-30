@@ -6,7 +6,7 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
 import druck_start as ds
-import reinigen, vorheizen
+import nivellieren, reinigen, vorheizen
 import tkinter as tk
 from tkinter import ttk
 
@@ -74,7 +74,9 @@ class Fenster:
         self.liste.tag_configure("alt", foreground=M); self.liste.bind("<<TreeviewSelect>>", self.gewaehlt)
         self.d = tk.Label(unten, bg=G, fg=T, font=(SCHRIFT, 10), anchor="nw", justify="left", height=5, wraplength=p(520)); self.d.pack(fill="x")
         self.frei = tk.BooleanVar(r); self.haken = tk.Checkbutton(unten, text="Das Bett ist frei", variable=self.frei, command=self.knopf_stand, bg=G, fg=T, activebackground=G,
-            activeforeground=T, selectcolor=F, font=(SCHRIFT, 11), anchor="w", bd=0, highlightthickness=0); self.haken.pack(fill="x", pady=(p(4), p(6)))
+            activeforeground=T, selectcolor=F, font=(SCHRIFT, 11), anchor="w", bd=0, highlightthickness=0); self.haken.pack(fill="x", pady=(p(4), 0))
+        self.neu_messen = tk.BooleanVar(r); self.messhaken = tk.Checkbutton(unten, text="Vorher Bett neu messen (rund 7 min, Düse muss sauber sein)", variable=self.neu_messen,
+            bg=G, fg=T, activebackground=G, activeforeground=T, selectcolor=F, font=(SCHRIFT, 10), anchor="w", bd=0, highlightthickness=0); self.messhaken.pack(fill="x", pady=(0, p(6)))
         self.knopf = tk.Button(unten, text="Drucken", command=self.drucken, font=(SCHRIFT, 13, "bold"), bd=0, highlightthickness=0, relief="flat", bg=L, fg=M, disabledforeground=M,
             activebackground="#54a0ea", activeforeground="white", pady=p(8)); self.knopf.pack(fill="x")
         self.m = tk.Label(unten, bg=G, fg=M, font=(SCHRIFT, 10), anchor="nw", justify="left", height=2, wraplength=p(520)); self.m.pack(fill="x", pady=(p(8), 0))
@@ -205,7 +207,7 @@ class Fenster:
     def knopf_stand(self):
         g = self.grund(); an = not g and self.frei.get(); schon = self.wahl and self.wahl["gestartet"]
         self.knopf.config(state="normal" if an else "disabled", bg=(GE if schon else B) if an else L, fg="white" if an else M, text="Wird gestartet …" if self.arbeitet and not (self.dialog and self.dialog.laeuft) else "Nochmals drucken" if schon else "Drucken")
-        self.haken.config(state="disabled" if self.arbeitet else "normal")
+        self.haken.config(state="disabled" if self.arbeitet else "normal"); self.messhaken.config(state="disabled" if self.arbeitet else "normal")
         aus = self.heizt.schluss.is_set() or self.arbeitet if self.heizt else self.warm_grund()
         self.warm.config(text="Heizung aus" if self.heizt else "Vorheizen", state="disabled" if aus else "normal")
         if time.time() > self.meldung_bis:
@@ -221,8 +223,10 @@ class Fenster:
     # Drucken: genau ein Versuch je Klick, danach muss "Bett ist frei" neu bestätigt werden
     def drucken(self):
         if self.grund() or not self.frei.get(): return
-        self.arbeitet = True; self.frei.set(False); self.notiz("Prüfe und lade hoch …", M, 300); self.knopf_stand()
-        threading.Thread(target=self.starte, args=(dict(self.wahl),), daemon=True).start()
+        if self.neu_messen.get() and self.heizt: self.notiz("Zuerst das Vorheizen ausschalten.", GE); return
+        self.arbeitet = True; self.frei.set(False); self.notiz("Prüfe und lade hoch …", M, 2400); self.knopf_stand()
+        threading.Thread(target=self.starte, args=(dict(self.wahl, nivellieren=self.neu_messen.get()),), daemon=True).start()
+        self.neu_messen.set(False)
 
     def starte(self, d):
         try:
@@ -230,6 +234,7 @@ class Fenster:
             sha = hashlib.sha256(d["pfad"].read_bytes()).hexdigest()
             if sha != d["sha"]: raise ds.Halt("Die Kennung stimmt nicht mehr. Bitte neu auswählen.")
             mm, slot, _ = reinigen.zurueck(); geladen = ds.pruefe_drucker(d, d["ziel"])
+            if d.get("nivellieren"): nivellieren.messen(d["bett"], lambda text: self.q.put(("messen", text)))
             if mm and geladen: d["inhalt"] = ds.nachfuellen(d["pfad"].read_bytes().decode("utf-8"), mm).encode("utf-8")
             ds.hochladen(d); ds.pruefe_drucker(d, d["ziel"])
             ok = ds.starte(d, sha) == 0
@@ -292,6 +297,7 @@ class Fenster:
                     if n[2] and not self.arbeitet and (n[1] == "fehler" or not fremd):
                         self.warm_text = n[2]; self.notiz(n[2], {"läuft": GE, "fertig": M, "fehler": RO}[n[1]], 600 if n[1] == "fehler" else 8)
                     self.knopf_stand()
+                elif n[0] == "messen": self.notiz(n[1], GE, 2400)
                 elif n[0] == "stand": self.neuer_stand(n[1])
                 elif n[0] == "gelesen":
                     if n[1]: self.speicher[n[1]] = n[2]

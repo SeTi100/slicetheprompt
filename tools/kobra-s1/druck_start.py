@@ -205,7 +205,7 @@ def starte(d, sha):
 
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument("--datei"); a.add_argument("--sha"); a.add_argument("--bett-frei", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("--datei"); a.add_argument("--sha"); a.add_argument("--bett-frei", action="store_true"); a.add_argument("--nivellieren", action="store_true", help="vorher Bett neu messen"); a = a.parse_args()
     if a.bett_frei and not (a.datei and a.sha and len(a.sha) >= 8):
         raise Halt("--bett-frei nur zusammen mit --datei und mindestens 8 Zeichen --sha.")
     if a.datei:
@@ -236,6 +236,10 @@ def main():
     if not a.bett_frei:
         if input('\nIst das Bett leer? Zum Drucken "bett frei" eintippen: ').strip().lower() != "bett frei":
             raise Halt("Abgebrochen, nichts gestartet.")
+    if a.nivellieren:
+        sys.modules.setdefault("druck_start", sys.modules[__name__])          # damit nivellieren dasselbe Halt wirft
+        import nivellieren
+        print(f"\nBettmessung: Unterschied {nivellieren.messen(d['bett']):.2f} mm, gespeichert und geprüft.")
     print("\nLade hoch ...")
     hochladen(d)
     pruefe_drucker(d, ziel)          # kurz vor dem Start nochmals, falls inzwischen etwas läuft
