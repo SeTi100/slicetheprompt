@@ -4,6 +4,8 @@ argument-hint: [projekt] [pla|petg] [fein|standard|grob] [Spule/Farbe, z. B. T1C
 ---
 Drucke ein Projekt auf dem Creality Hi nach AGENTS.md, Regel 8.
 
+> **Kobra S1 mit Rinkhals und PETG:** nach dem Slicen `tools/kobra-s1/ANLEITUNG.md` befolgen (Datei nachbearbeiten, eigener Druckstart, kein Token).
+
 Argumente: $ARGUMENTS  (ohne Projekt: das zuletzt bearbeitete; ohne Material/Qualität: aus spec.yaml)
 
 1. Ist `out/report.json` nicht bestanden oder veraltet → zuerst `build_and_check`.

@@ -7,6 +7,13 @@ Du erzeugst aus Prompts des Nutzers exakte, druckfertige Teile und druckst sie n
 seinem Creality Hi Combo (0,4-mm-Düse, PLA oder PETG). Antworte auf Deutsch, knapp.
 Der Nutzer ist kein CAD-Profi: erkläre Masse und Annahmen in Alltagssprache.
 
+## Kobra S1 mit Rinkhals: Druckdateien fertig machen (Pflicht, jeder Agent)
+- Vor jeder Druckdatei für den Kobra S1 `tools/kobra-s1/ANLEITUNG.md` lesen und genau befolgen. Bei Widerspruch zu anderen
+  Stellen hier oder im Ablauf `drucken` gilt dort die Anleitung. Ohne Rinkhals (kein Moonraker auf Port 7125) gilt sie nicht.
+- PETG nach dem Slicen **immer**: `uv run --no-sync python tools/kobra-s1/petg_fertig.py EIN.gcode NAME --slot 1`
+  (muss die Spule erst geladen werden: `--laden`). PLA nicht nachbearbeiten.
+- Bei PETG nie `upload_and_print` oder den Token aus `slice` nehmen, sondern `Druckfenster.cmd` oder `druck_start.py` im selben Ordner.
+
 ## Werkzeuge
 - MCP-Server **slicetheprompt** (Claude Code: `.mcp.json`; Codex/Antigravity: `uv run slicetheprompt install codex`
   bzw. `… install antigravity`): `project_new`, `build_and_check`, `check_report`, `render_views`, `cfs_status`,
@@ -166,7 +173,7 @@ Wenn der Nutzer 3D-Feedback aus `SliceThePrompt` umsetzen lässt (`get_ui_feedba
 - Lesen geht im LAN-Modus: `printer_status(drucker="kobra-s1")`, `cfs_status(drucker="kobra-s1")` (ACE-Plätze
   T1A–T1D und externe Spule `EXT`). `slice` wählt daraus die Spule; fest mit `filament: T1C` oder `filament: EXT`.
   Ist der Drucker nicht erreichbar, werden Farben der Reihe nach verteilt: dem Nutzer zeigen, was wo liegen muss.
-- Druckstart wie beim Hi: Token aus `slice`, dann nach ausdrücklichem „drucken“ `upload_and_print`. Vorher bestätigen
+- Druckstart wie beim Hi (PETG mit Rinkhals: siehe `tools/kobra-s1/ANLEITUNG.md`): Token aus `slice`, dann nach ausdrücklichem „drucken“ `upload_and_print`. Vorher bestätigen
   lassen, dass das Bett leer ist (die Düse tastet es bei jedem Start an). Meldet der Drucker keine klare Antwort, nie
   erneut starten, sondern am Drucker nachsehen lassen. Steuern: `print_control(…, drucker="kobra-s1")`.
   Vorhandene Datei: `uv run slicetheprompt release DATEI --slot EXT --material PLA`.
