@@ -49,6 +49,18 @@ Startlinie, Spirale, Teil. Gemessen am 30.12.2026: 2 min 8 s bis zum Teil statt 
   bei X115 bis 141 also hinter Y15 liegen. Sonst bricht das Skript ab: Teil auf der Platte nach hinten schieben und neu slicen.
 - **Nur G- und M-Befehle:** Die Firmware hat eine Freigabeliste für Druckdateien. `SET_GCODE_OFFSET`, `BED_MESH_*` und `LEVIQ2_*` stehen nicht darauf und werden vermutlich übergangen.
 
+## Nach `git pull` auf einem anderen PC
+Skripte, Regeln und diese Anleitung kommen mit dem Pull. Der Agent braucht danach einen neuen Chat, damit er `AGENTS.md` neu liest.
+Lokal und **nicht** im Git ist Folgendes; der Agent prüft es vor dem ersten Druck auf diesem PC:
+
+1. **Voreinstellung:** In `config/lokal.yaml` muss `standard_drucker: kobra-s1` stehen (im Studio unten links wählbar). Ohne die Datei gilt der Creality Hi.
+2. **Slicer:** `uv run --no-sync slicetheprompt setup --drucker kobra-s1` richtet OrcaSlicer ein. Einmal je PC.
+3. **Druckfenster:** `tools/kobra-s1/Druckfenster.cmd` braucht `.venv` (sonst einmal `uv sync`). Autostart per Rechtsklick auf das Symbol schaltet nur der Nutzer ein.
+4. **Protokoll:** Schon gestartete Dateien und zurückgezogenes Filament merkt sich jeder PC nur für sich (`projects/_druckstart/`). Wurde auf einem anderen PC gedruckt oder die Düse gereinigt, den Nutzer fragen.
+5. **Eigene Teile** (`projects/`) kommen nicht mit. Druckdateien von einem anderen PC kopieren oder neu slicen.
+
+Bricht `git pull` ab, weil lokale Änderungen überschrieben würden: nichts verwerfen, kein `reset`, `checkout` oder `stash`, sondern dem Nutzer die genannten Dateien zeigen.
+
 ## Dateien
 | Datei | Zweck |
 |---|---|
