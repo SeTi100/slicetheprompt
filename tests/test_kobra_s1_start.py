@@ -50,6 +50,18 @@ def test_abbruch():
         assert r.returncode and neu is None
 
 
+def test_warmes_bett_wartet_nicht():
+    inhalt, alt = fertig(gcode())[1][1].encode(), ds.hole
+    assert inhalt.count(b"\nM190 S70\n") == 1
+    try:
+        for grad, wartet in ((25, True), (68, True), (69, False), (73, False), (85, True)):
+            ds.hole = lambda pfad: {"status": {"heater_bed": {"temperature": grad}}}
+            neu = ds.bett_schon_warm(inhalt, 70.0)
+            assert (b"\nM190 S70\n" in neu) == wartet and (neu == inhalt) == wartet, grad
+    finally:
+        ds.hole = alt
+
+
 def test_adresse_aus_konfiguration():
     assert re.fullmatch(r"http://[\w.-]+:7125", ds.adresse())
 
