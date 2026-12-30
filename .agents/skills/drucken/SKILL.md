@@ -8,6 +8,8 @@ description: >-
 
 # Projekt slicen und sicher auf dem Creality Hi drucken
 
+> **Kobra S1 mit Rinkhals und PETG:** nach dem Slicen `tools/kobra-s1/ANLEITUNG.md` befolgen (Datei nachbearbeiten, eigener Druckstart, kein Token).
+
 Arbeite strikt nach `AGENTS.md` (insbesondere Regel 8 – niemals ohne ausdrückliches „drucken“ starten):
 
 1. **Prüfstatus kontrollieren:** Ist `out/report.json` nicht vorhanden, nicht bestanden (`passed: false`) oder älter als `model.py`/`spec.yaml`, führe zuerst `build_and_check` (`uv run slicetheprompt run <projekt>`) aus.

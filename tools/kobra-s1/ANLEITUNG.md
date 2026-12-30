@@ -1,0 +1,67 @@
+# Kobra S1: Druckdateien fertig machen und starten
+
+Verbindlich für **jeden** Agenten (Claude Code, Codex, Antigravity, Cloud). Stand 30.12.2026. Alle Befehle vom Repository-Ordner aus.
+Gilt nur für den Anycubic Kobra S1 **mit Rinkhals** (Moonraker auf Port 7125), geprüft mit Firmware 2.7.3.7 und 0,4-mm-Düse.
+Ohne Rinkhals gilt der Ablauf in `AGENTS.md`. Nie auf den Creality Hi übertragen.
+Der Drucker wird unter `printer.host` aus `config/drucker/kobra-s1/drucker.yaml` angesprochen. Protokoll und Einstellungen liegen lokal in `projects/_druckstart/` (nicht im Git).
+
+## Kurz: was du tun musst
+
+| Fall | Vorgehen |
+|---|---|
+| **PETG, Spule ist schon geladen** (Normalfall) | `uv run --no-sync python tools/kobra-s1/petg_fertig.py EIN.gcode NAME --slot 1` |
+| **PETG, Spule muss erst geladen oder gewechselt werden** | derselbe Befehl mit `--laden` |
+| **PLA** | keine Nachbearbeitung. Datei aus dem Slicer als `NAME_slotN.gcode` in `out/` legen |
+
+- `EIN.gcode` ist die **unbearbeitete** Datei aus `uv run slicetheprompt slice <projekt>`. `NAME` ohne Endung, ohne `v5`, ohne `slot`.
+- Ergebnis im selben Ordner: `NAME_v5s2_slot1.gcode` (schneller Start) oder `NAME_v5_slot1.gcode` (langsamer Start, lädt selbst).
+- Meldet das Skript ABBRUCH: nichts von Hand ändern, keine Prüfung ausbauen, sondern dem Nutzer die Meldung zeigen.
+- Nach jedem neuen Slicen neu ausführen, mit neuem Namen.
+
+## Dem Nutzer vor dem Druck nennen
+Dateiname, Kennung (erste 4 Zeichen der SHA256, gibt das Skript aus), Druckzeit, Startzeit, Filament in Metern, Material, Schichthöhe, Slot.
+Startzeit: schneller Start rund 2 min (vorgeheizt), langsamer Start mindestens 6 min. Nach dem Teil folgen noch rund 2 min Abkühlen und Reinigen.
+
+## Drucken
+1. Der Nutzer startet selbst: `Druckfenster.cmd` öffnen, Datei wählen, „Vorheizen“, „Das Bett ist frei“ anhaken, „Drucken“.
+2. Ein Agent startet nur, wenn der Nutzer für genau diese Datei „drucken“ **und** „Bett frei“ geschrieben hat:
+   `uv run --no-sync python tools/kobra-s1/druck_start.py --datei NAME_v5s2_slot1.gcode --sha ERSTE_8_ZEICHEN --bett-frei`
+3. Genau ein Versuch. Bei unklarer Antwort nie wiederholen, sondern am Drucker nachsehen lassen.
+
+## Verboten
+- Dateien mit schnellem Start (`v5s…`) anders starten: nicht über Mainsail, Fluidd, das Druckerdisplay, `slicetheprompt print` oder `upload_and_print`.
+  Nur Druckfenster und `druck_start.py` setzen vorher den Höhenversatz auf 0 und prüfen die Bettmessung. Sonst stimmt die Düsenhöhe nicht.
+- Bei PETG den Freigabe-Token aus `slice` benutzen. Er gehört zur unbearbeiteten Datei.
+- `G9111` von Hand entfernen oder den Startblock in andere Dateien kopieren.
+- `motion_report` abfragen (kann den Drucker abstürzen lassen), `printer.cfg` ändern, `TEMPERATURE_WAIT` in Druckdateien schreiben (friert den Druck ein).
+
+## Wann ist die Spule geladen?
+Im Druckfenster steht oben „Slot 1 geladen“. Nach einem Druck bleibt das Filament geladen. **Nach einem Abbruch** zieht der Drucker es meist zurück:
+dann `--laden` nehmen oder am Display laden. Das Fenster startet nicht, wenn der falsche oder kein Slot geladen ist.
+
+## Was der schnelle Start macht
+Anycubics Befehl `G9111` heizt die Düse auf 205 °C, kühlt sie auf 140 °C ab, tastet, heizt wieder und lädt: rund 6 min. Der Ersatz (`schnellstart.py`):
+Bett auf Zieltemperatur und Düse auf 140 °C, X und Y nullen, Rest abstreifen, einmal in der Bettmitte antasten, vorne auf Drucktemperatur heizen,
+Startlinie, Spirale, Teil. Gemessen am 30.12.2026: 2 min 8 s bis zum Teil statt rund 6 min.
+
+- **Höhe:** `petg_datei_v5.py` hebt um 0,08 mm an, `schnellstart.py` um weitere 0,07 mm (das machte sonst `G9111`). Summe 0,15 mm, Wert des schönsten PETG-Drucks.
+- **Spirale** (Mitte X128 Y7,5, Durchmesser 11 mm): baut Druck in der Düse auf, weil am Druckende 10 mm zurückgezogen werden. Das Teil muss vorne Platz lassen,
+  bei X115 bis 141 also hinter Y15 liegen. Sonst bricht das Skript ab: Teil auf der Platte nach hinten schieben und neu slicen.
+- **Nur G- und M-Befehle:** Die Firmware hat eine Freigabeliste für Druckdateien. `SET_GCODE_OFFSET`, `BED_MESH_*` und `LEVIQ2_*` stehen nicht darauf und werden vermutlich übergangen.
+
+## Dateien
+| Datei | Zweck |
+|---|---|
+| `petg_fertig.py` | der eine Befehl für PETG, ruft die beiden nächsten auf |
+| `petg_datei_v5.py` | Startlinie, Höhe, Abkühlen und Reinigen am Ende |
+| `schnellstart.py` | ersetzt `G9111` |
+| `Druckfenster.cmd`, `druck_fenster.pyw`, `vorheizen.py`, `reinigen.py` | Fenster für den Nutzer |
+| `druck_start.py` | prüft und startet genau einmal |
+
+## Stand der Prüfung
+- Am Drucker bewährt: schneller Start `v5s1` und Vorheizen (je ein Druck, PETG, 30.12.2026).
+- Noch nicht gedruckt: die Spirale (`v5s2`). Bis zum ersten guten Druck den Nutzer bitten, beim Start zuzuschauen.
+- PLA mit schnellem Start gibt es noch nicht.
+
+## Zurück zum alten Ablauf
+`petg_fertig.py` mit `--laden` ergibt den bisherigen Start mit `G9111`.

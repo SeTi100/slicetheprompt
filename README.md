@@ -428,6 +428,7 @@ slicetheprompt liest das CFS über Moonraker: Platz (T1A–T4D), Material, Farbe
 | `lib/parts.py` | CAD-Bausteine mit Toleranzen: `screw_hole_cut`, `fit`, `nut_trap_cut`, … |
 | `slicetheprompt/` | Prüfung, Render, Slicen, CFS, Drucker (MCP-Server und CLI) |
 | `slicetheprompt/ui/`, `start-studio.bat` | SliceThePrompt Studio (lokale Web-Oberfläche, three.js) |
+| `tools/kobra-s1/` | Kobra S1 mit Rinkhals: PETG-Dateien fertig machen, schneller Start, Fenster zum Starten ([Anleitung](tools/kobra-s1/ANLEITUNG.md)) |
 | `docs/images/` | Screenshots für diese README |
 | `.claude/` | Befehle `/teil`, `/drucken`, `/status`, `/kalibrieren`, `/schablone` (`/stencil`), `/baugruppe` und Freigaberegeln für Claude Code |
 | `.agents/skills/` | dieselben Abläufe als Skills für Codex und Antigravity |
