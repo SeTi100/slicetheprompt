@@ -135,9 +135,20 @@ def nachfuellen(text, mm):
     return text[:m.end()] + f"; {mm:g} mm vom Reinigen nachfuellen\nG1 Y8 F12000\nG1 X120 E{e} F{f}\nG1 Y6 F{f}\nG1 X20 E{e} F{f}\nG1 Y2 F12000\n" + text[m.end():]
 
 
+def bett_schon_warm(inhalt, bett):
+    """Schnellstart: M190 wartet auch, bis ein überschwingendes Bett wieder abkühlt. Nach dem Vorheizen auf 70 stand es bei 72 bis 73 °C, das
+    kostete rund 1:45 min (30.12.2026). Ist das Bett schon warm, darum nur das Ziel setzen."""
+    try: ist = hole("/printer/objects/query?heater_bed=temperature")["status"]["heater_bed"]["temperature"]
+    except (OSError, KeyError): return inhalt
+    warten = f"\nM190 S{bett:g}\n".encode()
+    if not bett - 1 <= ist <= bett + 10 or inhalt.count(warten) != 1: return inhalt
+    return inhalt.replace(warten, f"\nM140 S{bett:g} ; Bett ist schon warm, nicht warten\n".encode())
+
+
 def hochladen(d):
     grenze = uuid.uuid4().hex
     inhalt = d.get("inhalt") or d["pfad"].read_bytes()
+    if d.get("schnell"): inhalt = bett_schon_warm(inhalt, d["bett"])
     k = (f'--{grenze}\r\nContent-Disposition: form-data; name="root"\r\n\r\ngcodes\r\n--{grenze}\r\n'
          f'Content-Disposition: form-data; name="file"; filename="{d["name"]}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
     a = urllib.request.Request(DRUCKER + "/server/files/upload", data=k + inhalt + f"\r\n--{grenze}--\r\n".encode(),

@@ -47,6 +47,8 @@ Startlinie, Spirale, Teil. Gemessen am 30.12.2026: 2 min 8 s bis zum Teil statt 
 - **Höhe:** `petg_datei_v5.py` hebt um 0,08 mm an, `schnellstart.py` um weitere 0,07 mm (das machte sonst `G9111`). Summe 0,15 mm, Wert des schönsten PETG-Drucks.
 - **Spirale** (Mitte X128 Y7,5, Durchmesser 11 mm): baut Druck in der Düse auf, weil am Druckende 10 mm zurückgezogen werden. Das Teil muss vorne Platz lassen,
   bei X115 bis 141 also hinter Y15 liegen. Sonst bricht das Skript ab: Teil auf der Platte nach hinten schieben und neu slicen.
+- **Warmes Bett:** `M190` wartet auch, wenn das Bett zu warm ist (nach dem Vorheizen 72 bis 73 statt 70 °C, kostete rund 1:45 min). Ist das Bett beim Start
+  schon warm, ersetzen Druckfenster und `druck_start.py` es beim Hochladen durch `M140`. Die Datei auf dem PC und ihre Kennung bleiben gleich.
 - **Nur G- und M-Befehle:** Die Firmware hat eine Freigabeliste für Druckdateien. `SET_GCODE_OFFSET`, `BED_MESH_*` und `LEVIQ2_*` stehen nicht darauf und werden vermutlich übergangen.
 
 ## Nach `git pull` auf einem anderen PC
