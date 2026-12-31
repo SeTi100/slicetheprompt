@@ -1,6 +1,6 @@
 """PETG-Datei für den Kobra S1 druckfertig machen: ein Aufruf, egal welcher Agent. Anleitung: ANLEITUNG.md im selben Ordner.
 
-Aufruf: petg_fertig.py EIN.gcode NAME --slot 1            NAME ohne Endung, ergibt NAME_v5s2_slot1.gcode (schneller Start, Normalfall)
+Aufruf: petg_fertig.py EIN.gcode NAME --slot 1            NAME ohne Endung, ergibt NAME_v5s4_slot1.gcode (schneller Start, Normalfall)
         petg_fertig.py EIN.gcode NAME --slot 1 --laden    ergibt NAME_v5_slot1.gcode (langsamer Start, lädt die Spule selbst)
 EIN ist die unbearbeitete Datei aus dem Slicer. Sie bleibt unverändert, vorhandene Dateien werden nie überschrieben.
 """
@@ -24,7 +24,7 @@ if not material or material[1].upper() != "PETG": sys.exit("ABBRUCH: Das ist kei
 if "; --- Startlinie: Anfang" in text: sys.exit("ABBRUCH: Diese Datei ist schon bearbeitet. Bitte die unbearbeitete Datei aus dem Slicer nehmen.")
 if len(set(re.findall(r"^T\d", text, re.M))) > 1: sys.exit("ABBRUCH: Mehrfarbige Datei, das kann dieses Skript nicht.")
 if re.search(r"slot[1-4]|_v5|\.gcode$", a.name, re.I): sys.exit("ABBRUCH: NAME ohne Endung, ohne slot und ohne v5 angeben.")
-ziel = a.ein.parent / f"{a.name}_{'v5' if a.laden else 'v5s2'}_slot{a.slot}.gcode"
+ziel = a.ein.parent / f"{a.name}_{'v5' if a.laden else 'v5s4'}_slot{a.slot}.gcode"
 if ziel.exists(): sys.exit(f"ABBRUCH: {ziel.name} gibt es schon. Jede Fassung braucht einen neuen Namen.")
 with tempfile.TemporaryDirectory() as ordner:
     v5, fertig = Path(ordner) / "v5.gcode", Path(ordner) / "fertig.gcode"
