@@ -28,7 +28,7 @@ def fertig(text, *mehr):
 
 def test_schneller_start():
     r, (name, text, d) = fertig(gcode())
-    assert r.returncode == 0 and name == "probe_v5s3_slot1.gcode", r.stderr
+    assert r.returncode == 0 and name == "probe_v5s4_slot1.gcode", r.stderr
     assert not re.search(r"^(G9111|T\d)", text, re.M)
     vor = text[:text.index(";LAYER_CHANGE")]
     assert vor.index("G28 X Y") < vor.index("G28 Z") < vor.index("M109 S250") < vor.index("; Spirale")
@@ -36,7 +36,7 @@ def test_schneller_start():
     assert re.findall(r"^G1 Z([\d.]+)", spur, re.M) == ["0.450", "0.750", "1.750"]        # zweilagig, unten 0,3 + 0,15 mm wie das Teil
     menge = sum(float(e) for e in re.findall(r"^G1 X.* E([\d.]+)", spur, re.M))
     assert 42 < menge < 48, menge
-    assert "G1 Z0.350" in text and "G1 Z0.550" in text        # 0,08 + 0,07 mm höher
+    assert "G1 Z0.300" in text and "G1 Z0.550" in text        # erste Schicht 0,10 höher, danach 0,15
     assert d["schnell"] and d["bett"] == 70 and d["slot"] == 1
     ds.pruefe_datei(d)
     ds.nachfuellen(text, 20)

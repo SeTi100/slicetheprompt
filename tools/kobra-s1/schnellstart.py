@@ -15,6 +15,8 @@ import sys
 ANTASTEN = 140       # °C, gleich wie G9111; darunter ist PETG fest, darüber verfälscht ein Tropfen die Höhe
 ZUEGE = 6            # hin und zurück an der Rolle (X81 bis X96, Y273), G9111 macht 14
 HOEHER = 0.07        # mm zusätzlich zu v5 (0,08): ergibt 0,15 wie beim schönsten PETG-Druck, dort kamen 0,07 von G9111
+ERSTE = 0.02         # dasselbe nur für die erste Schicht des Teils: Summe 0,10. Höhenprobe 31.12.2026: unten am schönsten bei 0,10,
+                     # oben strich die Düse aber durch. Ab Schicht 2 bleibt es bei 0,15, so hat der Überschuss Platz.
 
 # Spirale nach der Startlinie: v5 zieht am Druckende 10 mm zurück, die Linie allein bringt nur rund 13 mm. War etwas ausgelaufen,
 # kam vorne kaum Material (30.12.2026). Die Spirale schiebt mehr nach, danach fliesst es gleichmässig.
@@ -33,9 +35,11 @@ assert 40 <= bett <= 85, "Betttemperatur ausserhalb 40 bis 85 °C"
 a, b, k = z.index("; --- Startlinie: Anfang ---\n"), z.index("; --- Startlinie: Ende ---\n"), z.index(";LAYER_CHANGE\n")
 assert g < a < b < k, "Dateianfang sieht anders aus als erwartet"
 assert not any(re.match(r"(G[0-3]|G28|M10[49]|M1[49]0) ", x) for x in z[:a]), "Vor der Startlinie steht schon eine Fahrt oder Heizung"
+zweite = [n for n, t in enumerate(z) if t == ";LAYER_CHANGE\n"][1:2] or [len(z)]
 for n in range(a, len(z)):
     if re.match(r"G[0-3] ", z[n]):
-        z[n] = re.sub(r"^([^;]*? Z)(-?\d*\.?\d+)", lambda m: f"{m[1]}{float(m[2]) + HOEHER:.3f}", z[n])
+        plus = ERSTE if k <= n < zweite[0] else HOEHER
+        z[n] = re.sub(r"^([^;]*? Z)(-?\d*\.?\d+)", lambda m: f"{m[1]}{float(m[2]) + plus:.3f}", z[n])
 werkzeuge = [n for n, x in enumerate(z) if re.match(r"T\d", x)]
 assert all(g < n < a for n in werkzeuge) and len(werkzeuge) <= 1, "Mehrfarbige Datei"
 
@@ -60,7 +64,6 @@ spirale = [(MITTE[0] + RADIUS * i / n * math.cos(w), MITTE[1] + RADIUS * i / n *
 
 # Platz prüfen: in der ersten Schicht darf nichts bei der Spirale gedruckt werden
 x = y = 999.0
-zweite = [n for n, t in enumerate(z) if t == ";LAYER_CHANGE\n"][1:2] or [len(z)]
 for t in z[k:zweite[0]]:
     if re.match(r"G[1-3] ", t):
         w = {q: float(v) for q, v in re.findall(r"([XYE])(-?\d*\.?\d+)", t.split(";")[0])}
