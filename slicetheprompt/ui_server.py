@@ -21,7 +21,7 @@ import webbrowser
 
 import yaml
 
-from . import assembly as asm_mod, gcode_preview, history, import3mf, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, usage_eval as usage_mod
+from . import assembly as asm_mod, gcode_preview, history, import3mf, jobs as jobs_mod, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, plate_layout, usage_eval as usage_mod
 from .config import (PROJECTS_DIR, STANDARD_DRUCKER, default_printer, load_config, project_dir, project_printer,
                      set_default_printer)
 from . import printers as printers_mod, spulen as spulen_mod
@@ -296,6 +296,7 @@ def build_import_state(d: Path, filename: str | None = None, plate: str | None =
                 "z": bed.get("z", 300), "usable_xy": cfg.get("rules", {}).get("max_part_xy", [250, 250])},
             "drucker": {"id": cfg.get("drucker"), "name": cfg.get("printer", {}).get("name")},
             "gcodes": gcode_preview.list_project_gcodes(d),
+            "plate": plate_layout.build_plate_state(d, filename=filename, plate=plate, base_files_url=base),
             "import": {"sources": sources, "source": filename, "sha256": data.get("sha256"),
                        "plates": plates, "plate": plate, "warnings": data.get("warnings", []), "error": error}}
 
@@ -426,6 +427,7 @@ def build_project_state(d: Path, version: str | None = None, filename: str | Non
         "printer_bed": {"x": bed_cfg.get("x", 260), "y": bed_cfg.get("y", 260), "z": bed_cfg.get("z", 300), "usable_xy": usable_cfg},
         "drucker": {"id": cfg.get("drucker"), "name": cfg.get("printer", {}).get("name")},
         "gcodes": gcode_preview.list_project_gcodes(d),
+        "plate": plate_layout.build_plate_state(d, base_files_url=f"/api/projects/{urllib.parse.quote(d.name)}/files/"),
         "orientations": ["auto"] + list(mc.ORIENTATIONS.keys()),
     }
 
@@ -1279,6 +1281,55 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "feedback": rec})
                 return
 
+            if action == "plate":
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "Nur aus dem Studio-Fenster erlaubt"}, status=403)
+                    return
+                try:
+                    saved = plate_layout.save_layout(d, body)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=422)
+                    return
+                base_url = f"/api/projects/{urllib.parse.quote(d.name)}/files/"
+                pstate = plate_layout.build_plate_state(
+                    d,
+                    filename=(body.get("file") or None),
+                    plate=(body.get("plate") or None),
+                    base_files_url=base_url,
+                )
+                self._send_json({"ok": True, "layout": saved, "plate": pstate})
+                return
+
+            if action == "slice":
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "Nur aus dem Studio-Fenster erlaubt"}, status=403)
+                    return
+                # Optional mitgesendetes Layout zuerst speichern
+                if isinstance(body.get("layout"), dict):
+                    try:
+                        plate_layout.save_layout(d, body["layout"])
+                    except (ValueError, TypeError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=422)
+                        return
+                material = (body.get("material") or "").strip() or None
+                quality = (body.get("quality") or "").strip() or None
+                print_seq = (body.get("print_sequence") or "").strip() or None
+                plate_id = (body.get("plate") or None)
+                with lock:
+                    res = jobs_mod.slice_project(
+                        str(d),
+                        material=material,
+                        quality=quality,
+                        print_sequence=print_seq,
+                        plate=plate_id,
+                    )
+                self._send_json({"ok": True, "slice": res, "state": build_project_state(d, plate=plate_id)})
+                return
+
             if import3mf.project_kind(d) == "import":
                 self._send_json({"ok": False, "error": "3MF-Import ist eine Vorschau. CAD-Änderungen und CAD-Neubau sind hier nicht verfügbar."}, status=409)
                 return
@@ -1357,6 +1408,21 @@ class StudioHandler(BaseHTTPRequestHandler):
             if len(segs) == 2 and segs[1] == "feedback":
                 d = _resolve_project_in_root(segs[0], self.projects_root)
                 self._send_json(clear_project_feedback(d))
+                return
+            if len(segs) == 2 and segs[1] == "plate":
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    self.close_connection = True
+                    self._send_json({"ok": False, "error": "Nur aus dem Studio-Fenster erlaubt"}, status=403)
+                    return
+                d = _resolve_project_in_root(segs[0], self.projects_root)
+                lay = plate_layout.reset_layout(d)
+                base_url = f"/api/projects/{urllib.parse.quote(d.name)}/files/"
+                self._send_json({
+                    "ok": True,
+                    "layout": lay,
+                    "plate": plate_layout.build_plate_state(d, base_files_url=base_url),
+                })
                 return
             self._send_json({"ok": False, "error": "Unbekannter Pfad"}, status=404)
         except PermissionError as exc:

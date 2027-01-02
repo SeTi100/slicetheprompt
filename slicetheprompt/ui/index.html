@@ -111,6 +111,7 @@
       <header id="viewport-toolbar">
         <div id="studio-mode-group" class="tool-group mode-switch-group" role="group" aria-label="Ansicht">
           <button id="btn-mode-model" class="seg-btn active" title="3D-Modell, Prüfzonen &amp; Markierungen">Modell</button>
+          <button id="btn-mode-plate" class="seg-btn" title="Objekte auf dem Druckbett verschieben, drehen &amp; neu slicen">Druckbett</button>
           <button id="btn-mode-gcode" class="seg-btn" title="Geslicete Druckdatei (G-Code-Bahnen, Schichten &amp; Druckkopf)">
             Druckdatei <span id="gcode-avail-dot" class="gcode-dot hidden"></span>
           </button>
@@ -218,6 +219,86 @@
 
         <!-- Legende für Farben & Overlays -->
         <div id="scene-legend" class="scene-legend"></div>
+
+        <!-- Druckbett-HUD (nur im Modus „Druckbett“ sichtbar) -->
+        <div id="plate-hud" class="gcode-hud hidden">
+          <div id="plate-control-card" class="gcode-card plate-control-card">
+            <div class="gcode-card-head">
+              <span class="gcode-title">Druckbett-Layout</span>
+              <button id="pl-btn-reset" class="btn-xs" title="Alle Verschiebungen &amp; Drehungen zurücksetzen">Zurücksetzen</button>
+            </div>
+            <div class="pl-hint">Objekt direkt auf dem Bett anklicken und in X/Y verschieben.</div>
+
+            <div class="pl-section">
+              <div class="pl-row">
+                <span class="gc-kicker">Reihenfolge</span>
+                <div class="gcode-color-seg" role="group" aria-label="Druckreihenfolge">
+                  <button id="pl-seq-layer" class="seg-btn active" title="Alle Objekte schichtweise drucken">Nach Schicht</button>
+                  <button id="pl-seq-object" class="seg-btn" title="Objekt für Objekt drucken (inkl. Druckkopf-Freiraum)">Nach Objekt</button>
+                </div>
+              </div>
+              <div class="pl-row pl-grid-2">
+                <label class="pl-field">
+                  <span class="gc-kicker">Material</span>
+                  <select id="pl-material" class="select-xs">
+                    <option value="">Auto (Spec)</option>
+                    <option value="pla">PLA</option>
+                    <option value="petg">PETG</option>
+                  </select>
+                </label>
+                <label class="pl-field">
+                  <span class="gc-kicker">Qualität</span>
+                  <select id="pl-quality" class="select-xs">
+                    <option value="fein">Fein</option>
+                    <option value="standard" selected>Standard</option>
+                    <option value="grob">Grob</option>
+                  </select>
+                </label>
+              </div>
+              <div class="pl-row">
+                <label class="pl-field-inline">
+                  <span class="gc-kicker">Raster</span>
+                  <select id="pl-snap" class="select-xs">
+                    <option value="0">Frei</option>
+                    <option value="1" selected>1 mm</option>
+                    <option value="5">5 mm</option>
+                    <option value="10">10 mm</option>
+                  </select>
+                </label>
+                <button id="pl-btn-arrange" class="btn-xs" title="Alle Objekte automatisch mit passendem Abstand anordnen">Auto-Abstand</button>
+              </div>
+            </div>
+
+            <div id="pl-clearance-status" class="pl-status ok">✓ Alle Objekte im Druckbereich</div>
+
+            <div class="pl-section">
+              <div class="gc-kicker" style="margin-bottom:4px;">Objekte (<span id="pl-obj-count">0</span>)</div>
+              <div id="pl-object-list" class="pl-object-list"></div>
+            </div>
+
+            <div id="pl-selected-box" class="pl-section pl-selected-box hidden">
+              <div class="gcode-card-head">
+                <span id="pl-sel-name" class="pl-sel-name">–</span>
+                <button id="pl-btn-center" class="btn-xs" title="Ausgewähltes Objekt mittig aufs Bett setzen">Mitte</button>
+              </div>
+              <div class="pl-grid-3">
+                <label class="pl-num-field"><span>X</span><input type="number" id="pl-input-x" step="1" class="pl-num-input" /></label>
+                <label class="pl-num-field"><span>Y</span><input type="number" id="pl-input-y" step="1" class="pl-num-input" /></label>
+                <label class="pl-num-field"><span>°Z</span><input type="number" id="pl-input-rot" step="15" class="pl-num-input" /></label>
+              </div>
+              <div class="pl-rot-btns">
+                <button id="pl-rot-m90" class="btn-xs" title="90° gegen Uhrzeiger">↶ −90°</button>
+                <button id="pl-rot-m15" class="btn-xs" title="15° gegen Uhrzeiger">−15°</button>
+                <button id="pl-rot-p15" class="btn-xs" title="15° im Uhrzeiger">+15°</button>
+                <button id="pl-rot-p90" class="btn-xs" title="90° im Uhrzeiger">↷ +90°</button>
+              </div>
+            </div>
+
+            <button id="pl-btn-slice" class="btn-primary full-width pl-slice-btn">
+              ⚡ Slicen &amp; Druckdatei zeigen
+            </button>
+          </div>
+        </div>
 
         <!-- Druckdatei-HUD (nur im Modus „Druckdatei“ sichtbar) -->
         <div id="gcode-hud" class="gcode-hud hidden">

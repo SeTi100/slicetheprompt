@@ -1934,3 +1934,165 @@ button.cfs-chip:hover { border-color: var(--text-muted); }
   color: var(--text-muted);
   line-height: 1.45;
 }
+
+/* ============================================================================
+ * Druckbett-Ansicht (Objekt-Layout & Slicen HUD)
+ * ============================================================================ */
+.plate-control-card {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 284px;
+  max-height: calc(100% - 24px);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+.pl-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.pl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.pl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pl-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.pl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pl-field-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pl-status {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.pl-status.ok {
+  background: rgba(16, 185, 129, 0.13);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.pl-status.err {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.pl-object-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.pl-obj-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pl-obj-item:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.pl-obj-item.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+}
+.pl-obj-item.bad {
+  border-color: rgba(239, 68, 68, 0.75);
+}
+.pl-obj-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pl-obj-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-obj-tag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(168, 85, 247, 0.18);
+  color: #d8b4fe;
+  flex-shrink: 0;
+}
+.pl-selected-box {
+  background: rgba(15, 23, 42, 0.48);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 7px;
+  padding: 7px 8px;
+}
+.pl-sel-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 5px;
+}
+.pl-num-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.pl-num-input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text-main);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 3px 5px;
+}
+.pl-rot-btns {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.pl-slice-btn {
+  margin-top: 2px;
+  padding: 8px 10px;
+  font-weight: 600;
+}

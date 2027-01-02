@@ -21,7 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from slicetheprompt import gcode_preview as gp, import3mf, jobs, mesh_edit, slicer, threemf, ui_server
+from slicetheprompt import gcode_preview as gp, import3mf, jobs, mesh_edit, plate_layout, slicer, threemf, ui_server
 from slicetheprompt.stlio import write_stl
 
 
@@ -399,6 +399,162 @@ class GcodePreviewTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 opener.open(bad_url)
             self.assertEqual(ctx.exception.code, 403)
+        finally:
+            server.stop_event.set()
+            server.shutdown()
+            server.server_close()
+
+
+class PlateLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_transform_math_and_clearance_checks(self):
+        # Rechteck 40x10x5 bei (100..140, 100..110, 0..5), Mitte (120, 105)
+        tris = _box_tris(100, 100, 0, 40, 10, 5)
+        moved = plate_layout.apply_transform_to_tris(tris, (120.0, 105.0), dx=20.0, dy=-10.0, rot_z_deg=90.0)
+        pts = moved.reshape(-1, 3)
+        # Nach 90° Rotation wird aus 40x10 -> 10x40, neues Zentrum (140, 95)
+        self.assertAlmostEqual(float(pts[:, 0].max() - pts[:, 0].min()), 10.0, places=3)
+        self.assertAlmostEqual(float(pts[:, 1].max() - pts[:, 1].min()), 40.0, places=3)
+        self.assertAlmostEqual(float(0.5 * (pts[:, 0].min() + pts[:, 0].max())), 140.0, places=3)
+        self.assertAlmostEqual(float(0.5 * (pts[:, 1].min() + pts[:, 1].max())), 95.0, places=3)
+
+        # Freigängigkeitsprüfung: Abstand 15 mm → bei by_layer OK, bei by_object (min 32 mm) Warnung
+        objs = [
+            {"key": "a", "name": "A", "base_bbox": [[60, 100, 0], [80, 120, 5]], "base_center_xy": [70, 110], "transform": {"dx": 0, "dy": 0, "rot_z": 0}},
+            {"key": "b", "name": "B", "base_bbox": [[95, 100, 0], [115, 120, 5]], "base_center_xy": [105, 110], "transform": {"dx": 0, "dy": 0, "rot_z": 0}},
+        ]
+        cl_layer = plate_layout.check_plate_clearance(objs, {"x": 260, "y": 260}, [250, 250], by_object=False, clearance_radius_mm=32.0)
+        self.assertTrue(cl_layer["ok"])
+        cl_obj = plate_layout.check_plate_clearance(objs, {"x": 260, "y": 260}, [250, 250], by_object=True, clearance_radius_mm=32.0)
+        self.assertFalse(cl_obj["ok"])
+        self.assertEqual(len(cl_obj["clearance_issues"]), 1)
+
+        # Ausserhalb des Betts
+        objs[1]["transform"]["dx"] = 180.0
+        cl_oob = plate_layout.check_plate_clearance(objs, {"x": 260, "y": 260}, [250, 250], by_object=False)
+        self.assertIn("b", cl_oob["out_of_bounds"])
+
+    def test_saved_plate_layout_applied_during_slice_and_http_api(self):
+        proj = self.root / "2027-01-02-plate-import-3mf"
+        proj.mkdir()
+        objects = [
+            {
+                "name": "links",
+                "extruder": 1,
+                "settings": {},
+                "parts": [{"name": "links", "tris": _box_tris(60, 100, 0, 30, 10, 5), "extruder": 1}],
+            },
+            {
+                "name": "rechts",
+                "extruder": 1,
+                "settings": {"top_shell_layers": "0"},
+                "parts": [{"name": "rechts", "tris": _box_tris(120, 100, 0, 30, 10, 5), "extruder": 1}],
+            },
+        ]
+        threemf.write_multiobject_3mf(proj / "pair.3mf", objects)
+
+        # 1. HTTP-API: state, POST /plate, DELETE /plate, Origin-Check, POST /slice
+        server = ui_server.StudioServer(("127.0.0.1", 0), projects_dir=self.root)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        base = f"http://127.0.0.1:{port}/api/projects/{urllib.parse.quote(proj.name)}"
+        try:
+            with opener.open(base + "/state") as resp:
+                st = json.load(resp)
+            self.assertTrue(st["plate"]["supported"])
+            self.assertEqual(len(st["plate"]["objects"]), 2)
+            key_r = st["plate"]["objects"][1]["key"]
+            base_cx_r, base_cy_r = st["plate"]["objects"][1]["base_center_xy"]
+
+            # Layout speichern: rechtes Objekt um dx=+25, dy=-15, rot_z=90 + by object
+            layout_req = urllib.request.Request(
+                base + "/plate",
+                json.dumps({
+                    "print_sequence": "by object",
+                    "quality": "fein",
+                    "objects": {key_r: {"dx": 25.0, "dy": -15.0, "rot_z": 90.0}},
+                }).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            )
+            with opener.open(layout_req) as resp:
+                self.assertEqual(resp.status, 200)
+                saved = json.load(resp)
+            self.assertTrue(saved["ok"])
+            self.assertEqual(saved["layout"]["print_sequence"], "by object")
+
+            # Fremde Origin muss 403 geben
+            bad_req = urllib.request.Request(
+                base + "/plate",
+                b"{}",
+                {"Content-Type": "application/json", "Origin": "https://evil.example"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(bad_req)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # 2. Slice über HTTP (mit gemocktem Slicer): muss verschobene + um 90° gedrehte 3MF erhalten!
+            captured = {}
+
+            def fake_slice_model(model, fil_files, quality, filament_ids=None, outdir=None, timeout=900, drucker=None, process_overrides=None):
+                captured["model_data"] = import3mf.read_3mf(Path(model))
+                captured["quality"] = quality
+                captured["overrides"] = dict(process_overrides or {})
+                gcode = Path(outdir) / "plate_1.gcode"
+                gcode.write_text(
+                    "; estimated printing time (normal mode) = 4m 0s\n"
+                    "; total filament used [g] = 3.1\n"
+                    "; filament_type = PLA\n"
+                    "M104 S210\nM140 S60\nT0\nG1 X50 Y50 E1\n",
+                    encoding="utf-8",
+                )
+                return {"gcode": str(gcode), "dropped_options": []}
+
+            with (
+                patch.object(jobs, "project_dir", return_value=proj),
+                patch.object(mesh_edit, "project_dir", return_value=proj),
+                patch.object(jobs, "project_printer", return_value="hi"),
+                patch.object(mesh_edit, "project_printer", return_value="hi"),
+                patch.object(jobs.Moonraker, "cfs", return_value={"connected": False, "slots": []}),
+                patch.object(jobs, "filament_file", side_effect=lambda p, c, w, d: str(self.root / "pla.json")),
+                patch.object(slicer, "slicer_cfg", return_value={"catalog": {}, "filament": {"pla": "PLA"}}),
+                patch.object(jobs, "slice_model", side_effect=fake_slice_model),
+                patch.object(jobs, "_freigeben", return_value="tok123"),
+            ):
+                slice_req = urllib.request.Request(
+                    base + "/slice",
+                    json.dumps({"print_sequence": "by object"}).encode("utf-8"),
+                    {"Content-Type": "application/json"},
+                )
+                with opener.open(slice_req) as resp:
+                    self.assertEqual(resp.status, 200)
+                    sres = json.load(resp)
+                self.assertTrue(sres["ok"])
+                self.assertEqual(sres["slice"]["print_sequence"], "by object")
+                self.assertEqual(captured["quality"], "fein")
+                self.assertEqual(captured["overrides"]["print_sequence"], "by object")
+
+                # Rechtes Objekt muss 90° gedreht (10x30 statt 30x10) und um (+25, -15) verschoben sein
+                b_right = captured["model_data"]["bodies"][1]
+                pts = b_right["tris"].reshape(-1, 3)
+                self.assertAlmostEqual(float(pts[:, 0].max() - pts[:, 0].min()), 10.0, places=2)
+                self.assertAlmostEqual(float(pts[:, 1].max() - pts[:, 1].min()), 30.0, places=2)
+                self.assertAlmostEqual(float(0.5 * (pts[:, 0].min() + pts[:, 0].max())), base_cx_r + 25.0, places=2)
+                self.assertAlmostEqual(float(0.5 * (pts[:, 1].min() + pts[:, 1].max())), base_cy_r - 15.0, places=2)
+                self.assertEqual(b_right["settings"]["top_shell_layers"], "0")
+
+            # DELETE /plate setzt Layout zurück
+            del_req = urllib.request.Request(base + "/plate", method="DELETE")
+            with opener.open(del_req) as resp:
+                self.assertEqual(resp.status, 200)
+            self.assertFalse(plate_layout.layout_path(proj).exists())
         finally:
             server.stop_event.set()
             server.shutdown()

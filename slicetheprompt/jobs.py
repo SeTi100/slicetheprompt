@@ -14,7 +14,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import cfs as cfsmod, spulen
+from . import cfs as cfsmod, plate_layout, spulen
 from .anycubic import KobraLan
 from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, printer_id, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
@@ -180,49 +180,44 @@ def _choose_slot_or_fallback(want, material: str, state: dict, fallback_index: i
 
 def _split_connected_meshes(tris: np.ndarray) -> list[np.ndarray]:
     """Zerlegt ein Dreiecksnetz (N, 3, 3) anhand gemeinsamer Ecken in unverbundene Volumenkörper."""
+    return plate_layout.split_connected_meshes(tris)
+
+
+def _apply_object_layout(obj: dict, obj_key: str, layout_objs: dict[str, dict]) -> dict:
+    """Wendet dx/dy/rot_z aus plate_layout.json um den Objekt-Mittelpunkt auf alle Teilkörper an."""
+    tf = layout_objs.get(obj_key)
+    if not tf:
+        return obj
+    dx = float(tf.get("dx", 0.0))
+    dy = float(tf.get("dy", 0.0))
+    rot_z = float(tf.get("rot_z", 0.0))
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9 and abs(rot_z % 360.0) < 1e-9:
+        return obj
     import numpy as np
-    from .meshcheck import weld
-    if len(tris) == 0:
-        return []
-    verts, faces = weld(tris, decimals=4)
-    n_verts = len(verts)
-    parent = list(range(n_verts))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for a, b, c in faces:
-        ra, rb, rc = find(int(a)), find(int(b)), find(int(c))
-        if ra != rb:
-            parent[rb] = ra
-        if ra != rc:
-            parent[rc] = ra
-
-    groups: dict[int, list[int]] = {}
-    for idx, f in enumerate(faces):
-        r = find(int(f[0]))
-        groups.setdefault(r, []).append(idx)
-    if len(groups) <= 1:
-        return [tris]
-    # Deterministisch sortiert nach X, dann Y der Schwerpunkt-Position
-    parts = [tris[idxs] for idxs in groups.values()]
-    parts.sort(key=lambda t: (float(t.reshape(-1, 3)[:, 0].mean()), float(t.reshape(-1, 3)[:, 1].mean())))
-    return parts
+    all_pts = np.concatenate([np.asarray(p["tris"], dtype=np.float64).reshape(-1, 3) for p in obj["parts"]], axis=0)
+    pmin, pmax = all_pts.min(axis=0), all_pts.max(axis=0)
+    center_xy = (float(0.5 * (pmin[0] + pmax[0])), float(0.5 * (pmin[1] + pmax[1])))
+    new_parts = []
+    for p in obj["parts"]:
+        new_parts.append({
+            **p,
+            "tris": plate_layout.apply_transform_to_tris(p["tris"], center_xy, dx, dy, rot_z),
+        })
+    return {**obj, "parts": new_parts}
 
 
 def _group_cad_bodies_into_objects(
     body_entries: list[tuple[str, object, int, dict]],
     object_name: str,
     separate_disjoint: bool = True,
+    layout_objs: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Gruppiert CAD-Körper zu Druckobjekten: räumlich getrennte Körper werden eigene <object>s,
     sich berührende/ineinanderliegende Körper (z. B. Mehrfarb-Einlage) bleiben zusammen in einem Objekt."""
     import numpy as np
+    layout_objs = layout_objs or {}
     if len(body_entries) <= 1 or not separate_disjoint:
-        return [{
+        obj = {
             "name": object_name,
             "extruder": int(body_entries[0][2]),
             "settings": {},
@@ -230,38 +225,18 @@ def _group_cad_bodies_into_objects(
                 {"name": name, "tris": tris, "extruder": int(ext), "settings": cfg_b}
                 for name, tris, ext, cfg_b in body_entries
             ],
-        }]
+        }
+        return [_apply_object_layout(obj, "cad_0", layout_objs)]
 
     bboxes = []
     for _, tris, _, _ in body_entries:
         pts = np.asarray(tris, dtype=np.float64).reshape(-1, 3)
         bboxes.append((pts.min(axis=0), pts.max(axis=0)))
 
-    n = len(body_entries)
-    parent = list(range(n))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    tol = 0.25
-    for i in range(n):
-        min_i, max_i = bboxes[i]
-        for j in range(i + 1, n):
-            min_j, max_j = bboxes[j]
-            if np.all(min_i <= max_j + tol) and np.all(min_j <= max_i + tol):
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[rj] = ri
-
-    clusters: dict[int, list[int]] = {}
-    for idx in range(n):
-        clusters.setdefault(find(idx), []).append(idx)
+    clusters = plate_layout.group_disjoint_bboxes(bboxes, tol=0.25)
 
     if len(clusters) == 1:
-        return [{
+        obj = {
             "name": object_name,
             "extruder": int(body_entries[0][2]),
             "settings": {},
@@ -269,10 +244,11 @@ def _group_cad_bodies_into_objects(
                 {"name": name, "tris": tris, "extruder": int(ext), "settings": cfg_b}
                 for name, tris, ext, cfg_b in body_entries
             ],
-        }]
+        }
+        return [_apply_object_layout(obj, "cad_0", layout_objs)]
 
     objects = []
-    for idxs in clusters.values():
+    for idxs in clusters:
         parts = [
             {
                 "name": body_entries[i][0],
@@ -282,13 +258,16 @@ def _group_cad_bodies_into_objects(
             }
             for i in idxs
         ]
-        name = parts[0]["name"] if len(parts) == 1 else f"{object_name}_{parts[0]['name']}"
-        objects.append({
+        first_name = parts[0]["name"]
+        obj_key = f"cad_{body_slug(first_name)}"
+        name = first_name if len(parts) == 1 else f"{object_name}_{first_name}"
+        obj = {
             "name": name,
             "extruder": parts[0]["extruder"],
             "settings": {},
             "parts": parts,
-        })
+        }
+        objects.append(_apply_object_layout(obj, obj_key, layout_objs))
     return objects
 
 
@@ -298,11 +277,13 @@ def _build_import_slice_objects(
     bed: dict,
     je_koerper: dict,
     plate: str | None = None,
+    layout_objs: dict[str, dict] | None = None,
 ) -> tuple[list[dict], dict[str, str]]:
-    """Erzeugt getrennte 3MF-Objekte samt Einstellungen, Subtypen und Werkzeugzuordnung für ein Import-Projekt."""
+    """Erzeugt getrennte 3MF-Objekte samt Einstellungen, Subtypen, Werkzeugzuordnung und Bett-Layout."""
     import numpy as np
     from . import meshcheck as mc
 
+    layout_objs = layout_objs or {}
     prev, bodies = _import_bodies_info(d, plate=plate)
     raw_meshes = [read_stl(d / b["stl"]) for b in bodies]
     combined = np.concatenate(raw_meshes, axis=0)
@@ -319,7 +300,8 @@ def _build_import_slice_objects(
         grouped.setdefault(key, []).append((b, tris + shift))
 
     objects: list[dict] = []
-    for (_, _), group in grouped.items():
+    for (oid, inst), group in grouped.items():
+        obj_key = f"obj_{oid}_{inst}"
         first_b = group[0][0]
         obj_name = first_b.get("object_name") or first_b["plan_name"]
         obj_settings = dict(first_b.get("object_settings") or {})
@@ -342,12 +324,13 @@ def _build_import_slice_objects(
                 "subtype": b.get("subtype") or "normal_part",
                 "settings": p_settings,
             })
-        objects.append({
+        obj = {
             "name": obj_name,
             "extruder": parts[0]["extruder"],
             "settings": obj_settings,
             "parts": parts,
-        })
+        }
+        objects.append(_apply_object_layout(obj, obj_key, layout_objs))
 
     proj_overrides = dict(prev.get("project_settings") or {})
     return objects, proj_overrides
@@ -557,7 +540,12 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     drucker = project_printer(d)
     cfg = load_config(drucker)
     spec = load_spec(d)
-    quality = (quality or spec.get("qualitaet") or "standard").lower()
+    has_saved_layout = plate_layout.layout_path(d).is_file()
+    saved_layout = plate_layout.load_layout(d) if has_saved_layout else {"objects": {}}
+    layout_objs = saved_layout.get("objects") or {}
+    quality = (quality or (saved_layout.get("quality") if has_saved_layout else None) or spec.get("qualitaet") or "standard").lower()
+    if material in (None, "") and has_saved_layout and saved_layout.get("material"):
+        material = saved_layout["material"]
     is_import = import3mf.project_kind(d) == "import"
     report_p = d / "out" / "report.json"
     if not report_p.exists() or _gebaut_fuer(d) != {drucker}:
@@ -592,16 +580,18 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     fil_files = [by_tool.get(t, filler) for t in range(max_tool + 1)]
 
     spec_seq_raw = print_sequence if print_sequence not in (None, "") else (
-        spec.get("druckreihenfolge") if spec.get("druckreihenfolge") is not None else spec.get("print_sequence")
+        saved_layout.get("print_sequence") if (has_saved_layout and saved_layout.get("print_sequence")) else (
+            spec.get("druckreihenfolge") if spec.get("druckreihenfolge") is not None else spec.get("print_sequence")
+        )
     )
 
     process_overrides: dict[str, str] = {}
     slice_objects: list[dict] | None = None
 
     if is_import:
-        # 3MF-Import: Objekte bleiben getrennt inkl. Objekt-/Part-Einstellungen und Extruder/Farben
+        # 3MF-Import: Objekte bleiben getrennt inkl. Objekt-/Part-Einstellungen, Farben & Bett-Layout
         slice_objects, import_proj_overrides = _build_import_slice_objects(
-            d, plan, cfg["printer"]["bed"], je_koerper, plate=plate
+            d, plan, cfg["printer"]["bed"], je_koerper, plate=plate, layout_objs=layout_objs
         )
         process_overrides.update(import_proj_overrides)
         seq = normalize_print_sequence(
@@ -621,21 +611,25 @@ def slice_project(project: str, material: str | None = None, quality: str | None
                  p["tool"] + 1, je_koerper.get(p["body"], {}))
                 for p in plan
             ]
-            slice_objects = _group_cad_bodies_into_objects(entries, d.name, separate_disjoint=True)
+            slice_objects = _group_cad_bodies_into_objects(entries, d.name, separate_disjoint=True, layout_objs=layout_objs)
             model = write_multiobject_3mf(work / f"{d.name}.3mf", slice_objects)
             res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker,
                               process_overrides=process_overrides or None)
-        elif seq == "by object" or str(spec.get("objekte") or "").lower() in ("getrennt", "separate"):
-            # Einfarbiges CAD-Projekt mit mehreren getrennten Körpern → in Einzelobjekte für 3MF zerlegen
+        elif seq == "by object" or str(spec.get("objekte") or "").lower() in ("getrennt", "separate") or plate_layout.has_layout_transforms(saved_layout):
+            # Einfarbiges CAD-Projekt mit mehreren getrennten Körpern oder Bett-Verschiebung → als 3MF slicen
             parts_tris = _split_connected_meshes(read_stl(d / "out" / "print.stl"))
             tool_1 = plan[0]["tool"] + 1
             slice_objects = [
-                {
-                    "name": d.name if len(parts_tris) == 1 else f"{d.name}_{idx + 1}",
-                    "extruder": tool_1,
-                    "settings": {},
-                    "parts": [{"name": f"{d.name}_{idx + 1}", "tris": t, "extruder": tool_1, "settings": {}}],
-                }
+                _apply_object_layout(
+                    {
+                        "name": d.name if len(parts_tris) == 1 else f"{d.name}_{idx + 1}",
+                        "extruder": tool_1,
+                        "settings": {},
+                        "parts": [{"name": f"{d.name}_{idx + 1}", "tris": t, "extruder": tool_1, "settings": {}}],
+                    },
+                    f"cad_{idx}",
+                    layout_objs,
+                )
                 for idx, t in enumerate(parts_tris)
             ]
             model = write_multiobject_3mf(work / f"{d.name}.3mf", slice_objects)

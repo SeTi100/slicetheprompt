@@ -4,6 +4,7 @@ import { STLLoader } from "/vendor/STLLoader.js";
 import { Mechanism, freezePlan } from "/kinematics.js";
 import { buildBVH, meshesPenetrate } from "/collide.js";
 import { GcodeViewer } from "/gcode_view.js";
+import { PlateEditor } from "/plate_view.js";
 import { initUsageUI, refreshSidebarPartCard, refreshUsageOverview } from "/usage.js";
 
 // ============================================================================
@@ -151,6 +152,8 @@ const annotationGroup = new THREE.Group();
 const previewGroup = new THREE.Group();
 const focusPulseGroup = new THREE.Group();
 const asmGhostGroup = new THREE.Group();   // Geisterkörper einer Baugruppe (durchscheinend)
+const plateGroup = new THREE.Group();      // Druckbett-Layout (verschiebbare Objekte)
+plateGroup.visible = false;
 const gcodeGroup = new THREE.Group();      // Druckdatei-Ansicht (G-Code Bahnen + Druckkopf)
 gcodeGroup.visible = false;
 
@@ -166,12 +169,22 @@ scene.add(
   annotationGroup,
   previewGroup,
   focusPulseGroup,
+  plateGroup,
   gcodeGroup
 );
 
 const gcodeViewer = new GcodeViewer(gcodeGroup, {
   onStateChange: (snap) => renderGcodeHudState(snap),
   onBoundsChange: (box) => { S.gcode.bounds = box; },
+});
+
+const plateEditor = new PlateEditor(plateGroup, {
+  camera,
+  canvas,
+  controls,
+  loadSTL,
+  onStateChange: (snap) => renderPlateHudState(snap),
+  onCommit: (payload) => savePlateLayoutToServer(payload),
 });
 
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 500);
@@ -349,12 +362,12 @@ function buildEnvironment() {
   const bx = bed.x || 260;
   const by = bed.y || 260;
 
-  if (isAssembly() && S.studioMode !== "gcode") {
+  if (isAssembly() && S.studioMode === "model") {
     buildAssemblyEnvironment();
     return;
   }
 
-  if (S.studioMode === "gcode" || S.viewMode === "print") {
+  if (S.studioMode === "gcode" || S.studioMode === "plate" || S.viewMode === "print") {
     // Creality Hi 260x260 Build Plate ([0..260, 0..260, z=0])
     const plateGeo = new THREE.PlaneGeometry(bx, by);
     const plateMat = new THREE.MeshStandardMaterial({
@@ -773,7 +786,10 @@ function updateClipPlane() {
 // Camera Presets & Smooth Focus
 // ============================================================================
 function setCameraPreset(preset) {
-  const activeBounds = S.studioMode === "gcode" ? (S.gcode.bounds || S.partBounds) : S.partBounds;
+  const activeBounds =
+    S.studioMode === "gcode" ? (S.gcode.bounds || S.partBounds)
+    : S.studioMode === "plate" ? (plateEditor.bounds || S.partBounds)
+    : S.partBounds;
   const box = activeBounds || new THREE.Box3(new THREE.Vector3(80, 80, 0), new THREE.Vector3(180, 180, 40));
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
@@ -980,9 +996,27 @@ function setTool(toolName) {
 }
 
 // Bewegen-Werkzeug: vor OrbitControls (Capture-Phase)
-canvas.addEventListener("pointerdown", (ev) => { kinPointerDown(ev); }, { capture: true });
-canvas.addEventListener("pointermove", (ev) => { if (kinPointerMove(ev)) ev.stopImmediatePropagation(); }, { capture: true });
-canvas.addEventListener("pointerup", (ev) => { kinPointerUp(ev); }, { capture: true });
+canvas.addEventListener("pointerdown", (ev) => {
+  if (S.studioMode === "plate" && plateEditor.onPointerDown(ev)) {
+    ev.stopImmediatePropagation();
+    return;
+  }
+  kinPointerDown(ev);
+}, { capture: true });
+canvas.addEventListener("pointermove", (ev) => {
+  if (S.studioMode === "plate" && plateEditor.onPointerMove(ev)) {
+    ev.stopImmediatePropagation();
+    return;
+  }
+  if (kinPointerMove(ev)) ev.stopImmediatePropagation();
+}, { capture: true });
+canvas.addEventListener("pointerup", (ev) => {
+  if (S.studioMode === "plate" && plateEditor.onPointerUp(ev)) {
+    ev.stopImmediatePropagation();
+    return;
+  }
+  kinPointerUp(ev);
+}, { capture: true });
 
 // Distinguish clean click from orbit drag
 let downXY = null;
@@ -1480,9 +1514,18 @@ async function selectProject(projName, version = null, fitCam = true) {
   renderCosts();
   refreshSidebarPartCard(projName);
   updateGcodeAvailabilityUI(projectChanged);
+  updatePlateAvailabilityUI();
   if (S.studioMode === "gcode") {
     buildEnvironment();
     await loadCurrentGcode(fitCam);
+  } else if (S.studioMode === "plate") {
+    if (!S.state?.plate?.supported) {
+      await setStudioMode("model", fitCam);
+    } else {
+      buildEnvironment();
+      await plateEditor.loadFromState(S.state);
+      if (fitCam && plateEditor.bounds) setCameraPreset("iso");
+    }
   } else {
     await rebuildSceneGeometry(fitCam);
   }
@@ -2682,9 +2725,11 @@ function bindEvents() {
     }
   });
 
-  // Studio-Umschalter: Modell / Druckdatei
+  // Studio-Umschalter: Modell / Druckbett / Druckdatei
   document.getElementById("btn-mode-model").addEventListener("click", () => setStudioMode("model"));
+  document.getElementById("btn-mode-plate").addEventListener("click", () => setStudioMode("plate"));
   document.getElementById("btn-mode-gcode").addEventListener("click", () => setStudioMode("gcode"));
+  bindPlateHudEvents();
   bindGcodeHudEvents();
 
   // Coordinate space switch
@@ -3973,30 +4018,39 @@ function updateGcodeAvailabilityUI(projectChanged = false) {
 }
 
 function syncStudioModeVisibility() {
+  const isModel = S.studioMode === "model";
+  const isPlate = S.studioMode === "plate";
   const isGc = S.studioMode === "gcode";
-  document.getElementById("btn-mode-model").classList.toggle("active", !isGc);
+  document.getElementById("btn-mode-model").classList.toggle("active", isModel);
+  document.getElementById("btn-mode-plate")?.classList.toggle("active", isPlate);
   document.getElementById("btn-mode-gcode").classList.toggle("active", isGc);
 
   for (const id of ["model-tools-group", "space-group", "model-overlays-group", "model-clip-group", "scene-legend", "cursor-readout"]) {
     const el = document.getElementById(id);
-    if (el) el.classList.toggle("hidden", isGc);
+    if (el) el.classList.toggle("hidden", !isModel);
   }
+  document.getElementById("plate-hud")?.classList.toggle("hidden", !isPlate);
   document.getElementById("gcode-hud").classList.toggle("hidden", !isGc);
 
+  plateGroup.visible = isPlate;
   gcodeGroup.visible = isGc;
-  meshGroup.visible = !isGc;
-  edgesGroup.visible = !isGc && S.overlays.edges;
-  errorGroup.visible = !isGc && S.overlays.errors;
-  ghostCutGroup.visible = !isGc && S.overlays.errors;
-  ghostVersionGroup.visible = !isGc;
-  featureGroup.visible = !isGc && S.overlays.features;
-  annotationGroup.visible = !isGc;
-  previewGroup.visible = !isGc;
-  asmGhostGroup.visible = !isGc;
+  meshGroup.visible = isModel;
+  edgesGroup.visible = isModel && S.overlays.edges;
+  errorGroup.visible = isModel && S.overlays.errors;
+  ghostCutGroup.visible = isModel && S.overlays.errors;
+  ghostVersionGroup.visible = isModel;
+  featureGroup.visible = isModel && S.overlays.features;
+  annotationGroup.visible = isModel;
+  previewGroup.visible = isModel;
+  asmGhostGroup.visible = isModel;
 }
 
 async function setStudioMode(mode, fitCam = true) {
-  const next = mode === "gcode" ? "gcode" : "model";
+  const next = mode === "gcode" ? "gcode" : mode === "plate" ? "plate" : "model";
+  if (next === "plate" && !S.state?.plate?.supported) {
+    showToast("Druckbett-Layout ist für dieses Projekt nicht verfügbar.");
+    return;
+  }
   if (S.studioMode === next) return;
   S.studioMode = next;
   if (next === "model") {
@@ -4005,10 +4059,204 @@ async function setStudioMode(mode, fitCam = true) {
     await rebuildSceneGeometry(fitCam);
     return;
   }
+  if (next === "plate") {
+    gcodeViewer.setPlaying(false);
+    syncStudioModeVisibility();
+    buildEnvironment();
+    await plateEditor.loadFromState(S.state);
+    if (fitCam && plateEditor.bounds) setCameraPreset("iso");
+    return;
+  }
   syncStudioModeVisibility();
   buildEnvironment();
   updateGcodeAvailabilityUI(false);
   await loadCurrentGcode(fitCam);
+}
+
+// ============================================================================
+// Druckbett-Layout HUD (Verschieben, Drehen, Freigängigkeit & direkt Slicen)
+// ============================================================================
+function updatePlateAvailabilityUI() {
+  const btn = document.getElementById("btn-mode-plate");
+  if (!btn) return;
+  const ok = !!S.state?.plate?.supported;
+  btn.disabled = !ok;
+  btn.title = ok
+    ? "Objekte auf dem Druckbett verschieben, drehen & neu slicen"
+    : "Für Baugruppen oder noch nicht gebaute Projekte nicht verfügbar";
+}
+
+let plateSaveTimer = null;
+function savePlateLayoutToServer(payload) {
+  if (!S.currentProject) return;
+  clearTimeout(plateSaveTimer);
+  const proj = S.currentProject;
+  plateSaveTimer = setTimeout(async () => {
+    try {
+      const res = await apiFetch(`/api/projects/${encodeURIComponent(proj)}/plate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          file: S.imported.file || undefined,
+          plate: S.imported.plate || undefined,
+        }),
+      });
+      if (S.currentProject === proj && res.plate && S.state) {
+        S.state.plate = res.plate;
+      }
+    } catch (err) {
+      console.warn("Druckbett-Layout speichern fehlgeschlagen:", err);
+    }
+  }, 150);
+}
+
+function renderPlateHudState(snap) {
+  const countEl = document.getElementById("pl-obj-count");
+  const listEl = document.getElementById("pl-object-list");
+  const selBox = document.getElementById("pl-selected-box");
+  const statusEl = document.getElementById("pl-clearance-status");
+  if (!countEl || !listEl) return;
+
+  document.getElementById("pl-seq-layer")?.classList.toggle("active", snap.printSequence !== "by object");
+  document.getElementById("pl-seq-object")?.classList.toggle("active", snap.printSequence === "by object");
+  const matSel = document.getElementById("pl-material");
+  if (matSel) matSel.value = snap.material || "";
+  const qualSel = document.getElementById("pl-quality");
+  if (qualSel) qualSel.value = snap.quality || "standard";
+  const snapSel = document.getElementById("pl-snap");
+  if (snapSel) snapSel.value = String(snap.snapMm ?? 1);
+
+  const cl = snap.clearance || { ok: true, out_of_bounds: [], overlaps: [], clearance_issues: [] };
+  const badKeys = new Set(cl.out_of_bounds || []);
+  for (const o of cl.overlaps || []) { badKeys.add(o.a); badKeys.add(o.b); }
+  for (const c of cl.clearance_issues || []) { badKeys.add(c.a); badKeys.add(c.b); }
+
+  if (statusEl) {
+    if (cl.ok) {
+      statusEl.className = "pl-status ok";
+      statusEl.textContent = snap.printSequence === "by object" && snap.objects.length > 1
+        ? `✓ Frei für „Nach Objekt“ (Abstand ≥ ${cl.clearance_radius_mm} mm)`
+        : "✓ Alle Objekte sauber im Druckbereich";
+    } else {
+      const msgs = [];
+      if (cl.out_of_bounds?.length) msgs.push(`${cl.out_of_bounds.length} Objekt(e) ausserhalb des nutzbaren Betts`);
+      if (cl.overlaps?.length) msgs.push(`${cl.overlaps.length} Überschneidung(en) auf dem Bett`);
+      if (cl.clearance_issues?.length) {
+        const first = cl.clearance_issues[0];
+        msgs.push(`Druckkopf-Freiraum zu klein (${first.gap_mm} mm < ${first.min_mm} mm) – „Auto-Abstand“ nutzen`);
+      }
+      statusEl.className = "pl-status err";
+      statusEl.textContent = `⚠ ${msgs.join(" · ")}`;
+    }
+  }
+
+  countEl.textContent = String(snap.objects.length);
+  listEl.innerHTML = snap.objects.map((o) => {
+    const isSel = o.key === snap.selectedKey;
+    const isBad = badKeys.has(o.key);
+    const sCount = Object.keys(o.settings || {}).length;
+    const badge = sCount > 0 ? `<span class="pl-obj-tag" title="${escapeAttr(Object.entries(o.settings).map(([k, v]) => `${k}=${v}`).join(", "))}">${sCount} Opt.</span>` : "";
+    return `<div class="pl-obj-item ${isSel ? "active" : ""} ${isBad ? "bad" : ""}" data-pl-key="${escapeAttr(o.key)}">
+      <span class="pl-obj-left">
+        <span class="gc-swatch" style="background:${escapeAttr(o.color)}"></span>
+        <span class="pl-obj-name" title="${escapeAttr(o.name)}">${escapeHtml(o.name)}</span>
+      </span>
+      ${badge}
+    </div>`;
+  }).join("");
+
+  if (snap.selected) {
+    selBox.classList.remove("hidden");
+    document.getElementById("pl-sel-name").textContent = snap.selected.name;
+    const inX = document.getElementById("pl-input-x");
+    const inY = document.getElementById("pl-input-y");
+    const inR = document.getElementById("pl-input-rot");
+    if (document.activeElement !== inX) inX.value = String(snap.selected.x);
+    if (document.activeElement !== inY) inY.value = String(snap.selected.y);
+    if (document.activeElement !== inR) inR.value = String(snap.selected.rot_z);
+  } else {
+    selBox.classList.add("hidden");
+  }
+}
+
+async function sliceFromPlate() {
+  if (!S.currentProject) return;
+  const btn = document.getElementById("pl-btn-slice");
+  if (btn) btn.disabled = true;
+  setBusy(true, "Projekt wird mit aktuellem Druckbett-Layout gesliced …");
+  try {
+    const payload = plateEditor.exportLayoutPayload();
+    const res = await apiFetch(`/api/projects/${encodeURIComponent(S.currentProject)}/slice`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        layout: payload,
+        material: payload.material || "",
+        quality: payload.quality || "",
+        print_sequence: payload.print_sequence || "",
+        plate: S.imported.plate || undefined,
+      }),
+    });
+    if (res.state) {
+      S.state = res.state;
+      updateGcodeAvailabilityUI(false);
+      updatePlateAvailabilityUI();
+      renderCosts();
+    }
+    const sl = res.slice || {};
+    const seqTxt = sl.print_sequence === "by object" ? "Nach Objekt" : "Nach Schicht";
+    showToast(`✓ Gesliced (${seqTxt}) · ${sl.time || "?"} · ${sl.filament_g ?? "?"} g`);
+    // Direkt in die Druckdatei-Ansicht wechseln, damit das neue Ergebnis sofort sichtbar ist
+    await setStudioMode("gcode", true);
+  } catch (err) {
+    showToast(`Slicen fehlgeschlagen: ${err.message}`);
+  } finally {
+    setBusy(false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+function bindPlateHudEvents() {
+  const card = document.getElementById("plate-control-card");
+  if (card) {
+    for (const evt of ["pointerdown", "mousedown", "wheel"]) {
+      card.addEventListener(evt, (ev) => ev.stopPropagation());
+    }
+  }
+  document.getElementById("pl-seq-layer")?.addEventListener("click", () => plateEditor.setPrintSequence("by layer"));
+  document.getElementById("pl-seq-object")?.addEventListener("click", () => plateEditor.setPrintSequence("by object"));
+  document.getElementById("pl-material")?.addEventListener("change", (e) => plateEditor.setMaterial(e.target.value));
+  document.getElementById("pl-quality")?.addEventListener("change", (e) => plateEditor.setQuality(e.target.value));
+  document.getElementById("pl-snap")?.addEventListener("change", (e) => plateEditor.setSnap(Number(e.target.value)));
+  document.getElementById("pl-btn-arrange")?.addEventListener("click", () => plateEditor.autoArrange());
+  document.getElementById("pl-btn-center")?.addEventListener("click", () => plateEditor.centerSelected());
+  document.getElementById("pl-rot-m90")?.addEventListener("click", () => plateEditor.rotateSelected(-90));
+  document.getElementById("pl-rot-m15")?.addEventListener("click", () => plateEditor.rotateSelected(-15));
+  document.getElementById("pl-rot-p15")?.addEventListener("click", () => plateEditor.rotateSelected(15));
+  document.getElementById("pl-rot-p90")?.addEventListener("click", () => plateEditor.rotateSelected(90));
+  document.getElementById("pl-input-x")?.addEventListener("change", (e) => plateEditor.updateSelectedTransform({ x: Number(e.target.value) }, true));
+  document.getElementById("pl-input-y")?.addEventListener("change", (e) => plateEditor.updateSelectedTransform({ y: Number(e.target.value) }, true));
+  document.getElementById("pl-input-rot")?.addEventListener("change", (e) => plateEditor.updateSelectedTransform({ rot_z: Number(e.target.value) }, true));
+
+  document.getElementById("pl-object-list")?.addEventListener("click", (ev) => {
+    const item = ev.target.closest("[data-pl-key]");
+    if (item) plateEditor.selectObject(item.dataset.plKey);
+  });
+
+  document.getElementById("pl-btn-reset")?.addEventListener("click", async () => {
+    plateEditor.resetLocalTransforms();
+    if (!S.currentProject) return;
+    try {
+      const res = await apiFetch(`/api/projects/${encodeURIComponent(S.currentProject)}/plate`, { method: "DELETE" });
+      if (res.plate && S.state) S.state.plate = res.plate;
+      showToast("Druckbett-Layout zurückgesetzt.");
+    } catch (err) {
+      showToast(`Zurücksetzen fehlgeschlagen: ${err.message}`);
+    }
+  });
+
+  document.getElementById("pl-btn-slice")?.addEventListener("click", sliceFromPlate);
 }
 
 async function loadCurrentGcode(fitCam = true) {
@@ -4427,7 +4675,7 @@ function bindGcodeHudEvents() {
   });
 }
 
-Object.assign(window.__studio, { kinSelect, setAssemblyPose, setStudioMode, gcodeViewer }); // Test-Hook
+Object.assign(window.__studio, { kinSelect, setAssemblyPose, setStudioMode, gcodeViewer, plateEditor }); // Test-Hook
 
 function handleResize() {
   const w = container.clientWidth;
