@@ -260,21 +260,36 @@
             </label>
           </div>
 
-          <!-- Untere Weg- & Abspiel-Leiste -->
+          <!-- Untere Weg-, Gesamt- & Abspiel-Leiste -->
           <div id="gcode-play-bar" class="gcode-card gcode-play-bar">
-            <button id="gc-play-btn" class="btn-primary gc-play-btn" title="Abspielen / Pause [Leertaste]">▶</button>
-            <select id="gc-speed-select" class="select-xs" title="Abspielgeschwindigkeit">
-              <option value="0.5">0.5×</option>
-              <option value="1">1×</option>
-              <option value="2" selected>2×</option>
-              <option value="5">5×</option>
-              <option value="10">10×</option>
-              <option value="25">25×</option>
-            </select>
-            <span class="gc-kicker">Weg</span>
-            <input type="range" id="gc-move-slider" min="0" max="0" value="0" class="gc-move-slider" />
-            <span id="gc-move-label" class="mono-dim gc-move-label">0 / 0</span>
-            <span id="gc-nozzle-readout" class="gc-nozzle-pill">–</span>
+            <div class="gc-bar-row">
+              <div class="gc-bar-left">
+                <button id="gc-play-btn" class="btn-primary gc-play-btn" title="Abspielen / Pause [Leertaste]">▶</button>
+                <select id="gc-speed-select" class="select-xs" title="Abspielgeschwindigkeit">
+                  <option value="0.5">0.5×</option>
+                  <option value="1">1×</option>
+                  <option value="2" selected>2×</option>
+                  <option value="5">5×</option>
+                  <option value="10">10×</option>
+                  <option value="25">25×</option>
+                </select>
+                <span class="gc-kicker gc-kicker-fixed">Schicht</span>
+              </div>
+              <input type="range" id="gc-move-slider" min="0" max="0" value="0" class="gc-move-slider" title="Position innerhalb der aktuellen Schicht" />
+              <span id="gc-move-label" class="mono-dim gc-move-label">0 / 0</span>
+              <span id="gc-nozzle-readout" class="gc-nozzle-pill">–</span>
+            </div>
+            <div class="gc-bar-row">
+              <div class="gc-bar-left">
+                <span class="gc-kicker gc-global-tag" title="Globale Timeline über alle Schichten (XY-Druckkopf + Z-Betthöhe)">Gesamt (XY+Z)</span>
+              </div>
+              <div class="gc-global-wrap" title="Gesamter Druckverlauf über alle Schichten (Hintergrund zeigt Z-Höhenverlauf)">
+                <canvas id="gc-z-sparkline" class="gc-z-sparkline"></canvas>
+                <input type="range" id="gc-global-slider" min="0" max="0" value="0" class="gc-move-slider gc-global-slider" />
+              </div>
+              <span id="gc-global-pct" class="mono-dim gc-move-label">0.0 %</span>
+              <span id="gc-global-info" class="gc-nozzle-pill gc-global-pill">–</span>
+            </div>
           </div>
 
           <!-- Hinweis-Overlay falls kein G-Code oder beim Laden -->

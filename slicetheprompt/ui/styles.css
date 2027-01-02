@@ -1721,7 +1721,7 @@ button.cfs-chip:hover { border-color: var(--text-muted); }
   position: absolute;
   top: 52px;
   right: 12px;
-  bottom: 76px;
+  bottom: 108px;
   width: 108px;
   padding: 9px 7px;
   display: flex;
@@ -1796,7 +1796,7 @@ button.cfs-chip:hover { border-color: var(--text-muted); }
   accent-color: var(--accent);
 }
 
-/* Untere Weg- & Abspiel-Leiste */
+/* Untere Weg-, Gesamt- & Abspiel-Leiste */
 .gcode-play-bar {
   position: absolute;
   left: 12px;
@@ -1804,8 +1804,60 @@ button.cfs-chip:hover { border-color: var(--text-muted); }
   bottom: 12px;
   padding: 7px 12px;
   display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gc-bar-row {
+  display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
+}
+.gc-bar-left {
+  width: 148px;
+  flex: 0 0 148px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gc-kicker-fixed {
+  margin-left: auto;
+}
+.gc-global-tag {
+  width: 100%;
+  text-align: right;
+  color: #7dd3fc;
+}
+.gc-global-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 140px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  overflow: hidden;
+}
+.gc-z-sparkline {
+  position: absolute;
+  inset: 1px 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 2px);
+  pointer-events: none;
+  opacity: 0.7;
+}
+.gc-global-slider {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 0 4px;
+  background: transparent;
+}
+.gc-global-pill {
+  color: #93c5fd;
+  border-color: rgba(56, 189, 248, 0.25);
 }
 .gc-play-btn {
   width: 34px;

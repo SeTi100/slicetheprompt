@@ -397,6 +397,39 @@ export class GcodeViewer {
     this._notify();
   }
 
+  setGlobalMove(absSegIdx) {
+    if (!this.data) return;
+    const layers = this.data.meta.layers || [];
+    if (!layers.length) return;
+    const total = this.data.segCount;
+    const target = Math.max(0, Math.min(Math.round(absSegIdx), total));
+
+    // Binärsuche nach der Schicht, die das Ziel-Segment enthält
+    let lo = 0;
+    let hi = layers.length - 1;
+    let chosen = hi;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const lay = layers[mid];
+      if (target < lay.seg_start) {
+        hi = mid - 1;
+      } else if (target > lay.seg_end) {
+        lo = mid + 1;
+      } else {
+        chosen = mid;
+        // Bei exakt seg_end (Grenze zur nächsten Schicht) bleiben wir am Ende der aktuellen Schicht,
+        // ausser es ist das allererste Segment 0
+        break;
+      }
+    }
+    const lay = layers[chosen];
+    this.state.layerIdx = chosen;
+    this.state.moveIdx = Math.max(0, Math.min(target - lay.seg_start, lay.seg_end - lay.seg_start));
+    this.state.moveFrac = 0;
+    this._applyVisuals();
+    this._notify();
+  }
+
   setPlaying(playing) {
     if (!this.data) return;
     const next = !!playing;
@@ -600,6 +633,8 @@ export class GcodeViewer {
     const layers = this.data.meta.layers || [];
     const lay = this.getCurrentLayerMeta();
     const maxMove = lay ? Math.max(0, lay.seg_end - lay.seg_start) : 0;
+    const totalSegs = this.data.segCount || 0;
+    const globalMoveIdx = lay ? Math.min(totalSegs, lay.seg_start + this.state.moveIdx) : 0;
     return {
       meta: this.data.meta,
       layerIdx: this.state.layerIdx,
@@ -607,6 +642,9 @@ export class GcodeViewer {
       layer: lay,
       moveIdx: this.state.moveIdx,
       maxMove,
+      globalMoveIdx,
+      totalSegs,
+      progressPct: totalSegs > 0 ? (globalMoveIdx / totalSegs) * 100 : 0,
       playing: this.state.playing,
       speed: this.state.speed,
       colorMode: this.state.colorMode,
