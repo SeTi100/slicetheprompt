@@ -1903,8 +1903,22 @@ function renderChecksAndSpec() {
 
   const spec = S.state?.spec || {};
   const specWrap = document.getElementById("spec-details");
-  const masseList = (spec.masse || []).map((m) => `<li>${escapeHtml(typeof m === "string" ? m : JSON.stringify(m))}</li>`).join("");
-  const annList = (spec.annahmen || []).map((a) => `<li>${escapeHtml(String(a))}</li>`).join("");
+  const masseRaw = spec.masse;
+  const masseEntries = Array.isArray(masseRaw)
+    ? masseRaw.map((m) => (typeof m === "string" ? m : JSON.stringify(m)))
+    : masseRaw && typeof masseRaw === "object"
+      ? Object.entries(masseRaw).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ± ") : v}`)
+      : [];
+  const masseList = masseEntries.map((m) => `<li>${escapeHtml(m)}</li>`).join("");
+  const annRaw = spec.annahmen;
+  const annEntries = Array.isArray(annRaw)
+    ? annRaw
+    : annRaw && typeof annRaw === "object"
+      ? Object.entries(annRaw).map(([k, v]) => `${k}: ${v}`)
+      : annRaw
+        ? [String(annRaw)]
+        : [];
+  const annList = annEntries.map((a) => `<li>${escapeHtml(String(a))}</li>`).join("");
 
   specWrap.innerHTML = `
     <div><strong>Beschreibung:</strong> ${escapeHtml(spec.beschreibung || "–")}</div>
