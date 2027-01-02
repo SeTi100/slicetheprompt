@@ -1824,9 +1824,12 @@ button.cfs-chip:hover { border-color: var(--text-muted); }
   margin-left: auto;
 }
 .gc-global-tag {
-  width: 100%;
+  flex: 1;
   text-align: right;
   color: #7dd3fc;
+}
+.gc-global-play-btn {
+  background: linear-gradient(135deg, #0284c7, #06b6d4);
 }
 .gc-global-wrap {
   position: relative;

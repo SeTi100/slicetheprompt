@@ -253,6 +253,7 @@ export class GcodeViewer {
       moveIdx: 0,          // Segment-Index innerhalb der aktuellen Schicht (0..layerLen)
       moveFrac: 0.0,       // Feine Interpolation [0..1) für flüssiges Abspielen
       playing: false,
+      playScope: "global", // "layer" | "global"
       speed: 2,            // Geschwindigkeitsfaktor
       colorMode: "type",   // "type" | "tool"
       onlyCurrentLayer: false,
@@ -430,25 +431,34 @@ export class GcodeViewer {
     this._notify();
   }
 
-  setPlaying(playing) {
+  setPlaying(playing, scope = null) {
     if (!this.data) return;
     const next = !!playing;
-    if (this.state.playing === next) return;
+    const nextScope = scope === "layer" || scope === "global" ? scope : this.state.playScope;
+    if (this.state.playing === next && this.state.playScope === nextScope) return;
+    this.state.playScope = nextScope;
     if (next) {
       const layers = this.data.meta.layers || [];
       const lay = this.getCurrentLayerMeta();
       const maxMove = lay ? Math.max(0, lay.seg_end - lay.seg_start) : 0;
-      // Wenn bereits ganz am Ende der letzten Schicht: von Schicht 0 / Start loslaufen, sonst am Anfang der aktuellen Schicht
-      if (this.state.moveIdx >= maxMove) {
-        if (this.state.layerIdx >= layers.length - 1) {
-          this.state.layerIdx = 0;
+      if (nextScope === "layer") {
+        // Schicht-Abspielen: wenn am Ende dieser Schicht, am Anfang dieser Schicht neu starten
+        if (this.state.moveIdx >= maxMove) {
+          this.state.moveIdx = 0;
+          this.state.moveFrac = 0;
         }
-        this.state.moveIdx = 0;
-        this.state.moveFrac = 0;
+      } else {
+        // Gesamt-Abspielen: wenn ganz am Ende des gesamten Drucks, bei Schicht 0 starten
+        if (this.state.layerIdx >= layers.length - 1 && this.state.moveIdx >= maxMove) {
+          this.state.layerIdx = 0;
+          this.state.moveIdx = 0;
+          this.state.moveFrac = 0;
+        }
       }
       this._lastFrameMs = performance.now();
     }
-    this.state.playing = !!playing;
+    this.state.playing = next;
+    this._applyVisuals();
     this._notify();
   }
 
@@ -513,7 +523,7 @@ export class GcodeViewer {
       const curLay = layers[layerIdx];
       const maxMove = Math.max(0, curLay.seg_end - curLay.seg_start);
       if (moveIdx >= maxMove) {
-        if (layerIdx + 1 < layers.length) {
+        if (this.state.playScope === "global" && layerIdx + 1 < layers.length) {
           layerIdx += 1;
           moveIdx = 0;
           frac = 0;
@@ -646,6 +656,7 @@ export class GcodeViewer {
       totalSegs,
       progressPct: totalSegs > 0 ? (globalMoveIdx / totalSegs) * 100 : 0,
       playing: this.state.playing,
+      playScope: this.state.playScope,
       speed: this.state.speed,
       colorMode: this.state.colorMode,
       onlyCurrentLayer: this.state.onlyCurrentLayer,

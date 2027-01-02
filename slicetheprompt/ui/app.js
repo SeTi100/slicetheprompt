@@ -4215,6 +4215,7 @@ function renderGcodeHudState(snap) {
   const globalPct = document.getElementById("gc-global-pct");
   const globalInfo = document.getElementById("gc-global-info");
   const playBtn = document.getElementById("gc-play-btn");
+  const globalPlayBtn = document.getElementById("gc-global-play-btn");
   const nozzleEl = document.getElementById("gc-nozzle-readout");
   if (!layerNum) return;
 
@@ -4234,6 +4235,7 @@ function renderGcodeHudState(snap) {
     if (globalPct) globalPct.textContent = "0.0 %";
     if (globalInfo) globalInfo.textContent = "–";
     playBtn.textContent = "▶";
+    if (globalPlayBtn) globalPlayBtn.textContent = "▶";
     nozzleEl.textContent = "–";
     return;
   }
@@ -4276,7 +4278,10 @@ function renderGcodeHudState(snap) {
     globalInfo.textContent = `Schicht ${snap.layerIdx + 1}/${snap.layerCount} · ${zTxt}${objTxt}`;
     globalInfo.title = globalInfo.textContent;
   }
-  playBtn.textContent = snap.playing ? "⏸" : "▶";
+  playBtn.textContent = (snap.playing && snap.playScope === "layer") ? "⏸" : "▶";
+  if (globalPlayBtn) {
+    globalPlayBtn.textContent = (snap.playing && snap.playScope === "global") ? "⏸" : "▶";
+  }
 
   document.getElementById("gc-color-type").classList.toggle("active", snap.colorMode === "type");
   document.getElementById("gc-color-tool").classList.toggle("active", snap.colorMode === "tool");
@@ -4378,7 +4383,12 @@ function bindGcodeHudEvents() {
     isScrubbingGlobal = false;
   });
   document.getElementById("gc-play-btn").addEventListener("click", () => {
-    gcodeViewer.setPlaying(!gcodeViewer.state.playing);
+    const runningLayer = gcodeViewer.state.playing && gcodeViewer.state.playScope === "layer";
+    gcodeViewer.setPlaying(!runningLayer, "layer");
+  });
+  document.getElementById("gc-global-play-btn").addEventListener("click", () => {
+    const runningGlobal = gcodeViewer.state.playing && gcodeViewer.state.playScope === "global";
+    gcodeViewer.setPlaying(!runningGlobal, "global");
   });
   document.getElementById("gc-speed-select").addEventListener("change", (e) => {
     gcodeViewer.setSpeed(Number(e.target.value));

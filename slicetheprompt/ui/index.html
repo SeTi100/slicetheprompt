@@ -264,7 +264,7 @@
           <div id="gcode-play-bar" class="gcode-card gcode-play-bar">
             <div class="gc-bar-row">
               <div class="gc-bar-left">
-                <button id="gc-play-btn" class="btn-primary gc-play-btn" title="Abspielen / Pause [Leertaste]">▶</button>
+                <button id="gc-play-btn" class="btn-primary gc-play-btn" title="Aktuelle Schicht abspielen / Pause">▶</button>
                 <select id="gc-speed-select" class="select-xs" title="Abspielgeschwindigkeit">
                   <option value="0.5">0.5×</option>
                   <option value="1">1×</option>
@@ -272,6 +272,8 @@
                   <option value="5">5×</option>
                   <option value="10">10×</option>
                   <option value="25">25×</option>
+                  <option value="50">50×</option>
+                  <option value="100">100×</option>
                 </select>
                 <span class="gc-kicker gc-kicker-fixed">Schicht</span>
               </div>
@@ -281,6 +283,7 @@
             </div>
             <div class="gc-bar-row">
               <div class="gc-bar-left">
+                <button id="gc-global-play-btn" class="btn-primary gc-play-btn gc-global-play-btn" title="Gesamten Druck über alle Schichten abspielen / Pause [Leertaste]">▶</button>
                 <span class="gc-kicker gc-global-tag" title="Globale Timeline über alle Schichten (XY-Druckkopf + Z-Betthöhe)">Gesamt (XY+Z)</span>
               </div>
               <div class="gc-global-wrap" title="Gesamter Druckverlauf über alle Schichten (Hintergrund zeigt Z-Höhenverlauf)">
