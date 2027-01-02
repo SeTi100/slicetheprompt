@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -243,6 +244,7 @@ class MultiObject3MFAndByObjectTests(unittest.TestCase):
             res = jobs.slice_project(proj.name, material="pla", quality="standard", print_sequence="objekt")
 
         self.assertEqual(res["print_sequence"], "by object")
+        self.assertRegex(Path(res["gcode"]).name, r"_\d{2}-\d{2}(-\d{2})?(_\d+)?\.gcode$")
         self.assertEqual(len(res["objekte"]), 2)
         self.assertEqual(captured["model"].suffix.lower(), ".3mf")
         self.assertEqual(len(captured["objects"]), 2)

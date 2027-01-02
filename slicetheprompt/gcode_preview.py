@@ -10,6 +10,7 @@ Dateien (> 30 MB) über ein kompaktes Zero-Copy-Binärformat.
 from __future__ import annotations
 
 from array import array
+import datetime as dt
 import hashlib
 import json
 import math
@@ -274,10 +275,13 @@ def list_project_gcodes(project_dir: Path) -> list[dict[str, Any]]:
     items = []
     for p in files:
         st = p.stat()
+        ts_dt = dt.datetime.fromtimestamp(st.st_mtime)
         items.append({
             "name": p.name,
             "size_bytes": st.st_size,
             "mtime": round(st.st_mtime, 2),
+            "mtime_hhmm": ts_dt.strftime("%H:%M"),
+            "mtime_date": ts_dt.strftime("%d.%m."),
             "active": p.name == active_name,
         })
     if items and not any(it["active"] for it in items):

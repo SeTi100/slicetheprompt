@@ -532,6 +532,21 @@ def _print_kobra(ap: dict, entry: dict, gcode: Path) -> dict:
     return {"started": True, "remote_file": name, "slots": slots, "status": st}
 
 
+def _timestamped_gcode_path(out_dir: Path, base: str) -> Path:
+    """Erzeugt einen eindeutigen G-Code-Dateinamen mit Uhrzeit (HH-MM; Doppelpunkt ist unter Windows verboten).
+    Bei mehreren Slices innerhalb derselben Minute werden Sekunden (-SS) angehängt."""
+    now = dt.datetime.now()
+    cand = out_dir / f"{base}_{now:%H-%M}.gcode"
+    if not cand.exists():
+        return cand
+    cand = out_dir / f"{base}_{now:%H-%M-%S}.gcode"
+    idx = 2
+    while cand.exists():
+        cand = out_dir / f"{base}_{now:%H-%M-%S}_{idx}.gcode"
+        idx += 1
+    return cand
+
+
 def slice_project(project: str, material: str | None = None, quality: str | None = None,
                   filament=None, profile=None, print_sequence: str | None = None,
                   plate: str | None = None) -> dict:
@@ -656,7 +671,7 @@ def slice_project(project: str, material: str | None = None, quality: str | None
 
     tag = "_".join(sorted({p["type"].lower() for p in plan}))
     fuer = "" if drucker == STANDARD_DRUCKER else f"_{drucker}"
-    final = d / "out" / f"{d.name}_{tag}_{quality}{fuer}.gcode"
+    final = _timestamped_gcode_path(d / "out", f"{d.name}_{tag}_{quality}{fuer}")
     shutil.copyfile(res["gcode"], final)
     info = gcode_info(final)
     expected = {p["tool"]: p["type"] for p in plan}

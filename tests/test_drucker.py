@@ -277,7 +277,7 @@ def test_real_slices():
             r = jobs.slice_project(eins.name, quality="grob", filament="T1C")
             assert r["blocked"] == [] and r["approval_token"], r
             assert (r["max_nozzle_temp"], r["max_bed_temp"], r["layer_height"]) == (250, 70, 0.28), r
-            assert r["gcode"].endswith("_petg_grob_kobra-s1.gcode")
+            assert re.search(r"_petg_grob_kobra-s1_\d{2}-\d{2}(-\d{2})?(_\d+)?\.gcode$", r["gcode"]), r["gcode"]
 
             zwei = Path(pipeline.new_project("zwei", drucker="kobra-s1")["path"])
             with open(zwei / "model.py", "a", encoding="utf-8") as f:

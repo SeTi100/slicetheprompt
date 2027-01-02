@@ -4010,11 +4010,13 @@ function updateGcodeAvailabilityUI(projectChanged = false) {
       const mb = g.size_bytes >= 1024 * 1024
         ? `${(g.size_bytes / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.max(1, Math.round(g.size_bytes / 1024))} KB`;
-      return new Option(`${g.name} (${mb})`, g.name);
+      const mark = g.active ? "★ " : "";
+      const timeTag = g.mtime_hhmm ? `${g.mtime_hhmm} · ` : "";
+      return new Option(`${mark}${timeTag}${g.name} (${mb})`, g.name);
     })
   );
   if (S.gcode.file) sel.value = S.gcode.file;
-  if (fileRow) fileRow.classList.toggle("hidden", gcodes.length <= 1);
+  if (fileRow) fileRow.classList.toggle("hidden", gcodes.length === 0);
 }
 
 function syncStudioModeVisibility() {
@@ -4198,13 +4200,16 @@ async function sliceFromPlate() {
         plate: S.imported.plate || undefined,
       }),
     });
+    const sl = res.slice || {};
+    if (sl.gcode) {
+      S.gcode.file = String(sl.gcode).split(/[\\/]/).pop();
+    }
     if (res.state) {
       S.state = res.state;
       updateGcodeAvailabilityUI(false);
       updatePlateAvailabilityUI();
       renderCosts();
     }
-    const sl = res.slice || {};
     const seqTxt = sl.print_sequence === "by object" ? "Nach Objekt" : "Nach Schicht";
     showToast(`✓ Gesliced (${seqTxt}) · ${sl.time || "?"} · ${sl.filament_g ?? "?"} g`);
     // Direkt in die Druckdatei-Ansicht wechseln, damit das neue Ergebnis sofort sichtbar ist
