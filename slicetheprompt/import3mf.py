@@ -28,11 +28,32 @@ MATERIAL = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
 NS = {"m": CORE}
 UNITS = {"micron": .001, "millimeter": 1., "centimeter": 10., "inch": 25.4,
          "foot": 304.8, "meter": 1000.}
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 MAX_MEMBER = 128 * 1024 * 1024
 MAX_TOTAL = 256 * 1024 * 1024
 MAX_TRIANGLES = 2_000_000
 _LOCK = threading.Lock()
+
+# Metadaten in Metadata/model_settings.config, die Strukturinfos sind (keine Slicer-Overrides)
+_NON_SETTING_META = {
+    "name", "extruder", "matrix", "source_file", "source_object_id", "source_volume_id",
+    "source_offset_x", "source_offset_y", "source_offset_z", "face_count", "mesh_stat",
+}
+
+# Übertragbare Prozess-Einstellungen aus Metadata/project_settings.config (ohne Drucker-/Filament-Bindung)
+_PORTABLE_PROJECT_SETTINGS = {
+    "sparse_infill_pattern", "sparse_infill_density", "infill_direction", "infill_wall_overlap",
+    "top_shell_layers", "bottom_shell_layers", "top_shell_thickness", "bottom_shell_thickness",
+    "wall_loops", "detect_thin_wall", "wall_generator", "wall_sequence",
+    "top_surface_pattern", "bottom_surface_pattern", "internal_solid_infill_pattern",
+    "enable_support", "support_type", "support_style", "support_threshold_angle",
+    "support_on_build_plate_only", "support_top_z_distance", "support_bottom_z_distance",
+    "brim_type", "brim_width", "brim_object_gap", "skirt_loops",
+    "ironing_type", "ironing_flow", "ironing_speed", "ironing_spacing",
+    "seam_position", "fuzzy_skin", "fuzzy_skin_thickness", "fuzzy_skin_point_distance",
+    "spiral_mode", "print_sequence", "elefant_foot_compensation", "bridge_flow",
+    "only_one_wall_top", "only_one_wall_first_layer",
+}
 
 
 def source_files(d: Path) -> list[Path]:
@@ -94,6 +115,7 @@ class Reader:
         self.bodies: list[dict] = []
         self.settings: dict = {}
         self.filaments: list[str] = []
+        self.project_settings: dict[str, str] = {}
         if "Metadata/model_settings.config" in archive.namelist():
             self.settings = self.xml("Metadata/model_settings.config")
         if "Metadata/project_settings.config" in archive.namelist():
@@ -101,6 +123,15 @@ class Reader:
                 settings = json.loads(archive.read("Metadata/project_settings.config"))
                 colors = settings.get("filament_colour") or settings.get("filament_color") or []
                 self.filaments = colors.split(";") if isinstance(colors, str) else colors
+                if isinstance(settings, dict):
+                    for k in _PORTABLE_PROJECT_SETTINGS:
+                        if k in settings and settings[k] not in (None, ""):
+                            val = settings[k]
+                            if isinstance(val, list):
+                                if val:
+                                    self.project_settings[k] = str(val[0])
+                            else:
+                                self.project_settings[k] = str(val)
             except (ValueError, AttributeError, TypeError):
                 self.warnings.add("Filamentfarben aus den Slicer-Einstellungen konnten nicht gelesen werden.")
 
@@ -145,13 +176,29 @@ class Reader:
         for parent in self.settings.findall("object"):
             if parent.get("id") != top:
                 continue
-            result = self.metadata(parent)
+            parent_md = self.metadata(parent)
+            obj_settings = {k: v for k, v in parent_md.items()
+                            if k and k not in _NON_SETTING_META and v is not None}
+            part_md: dict = {}
+            part_settings: dict = {}
+            subtype = "normal_part"
             for part in parent.findall("part"):
                 if part.get("id") == obj.get("id"):
-                    result.update(self.metadata(part))
-                    if part.get("subtype", "normal_part") != "normal_part":
+                    part_md = self.metadata(part)
+                    part_settings = {k: v for k, v in part_md.items()
+                                     if k and k not in _NON_SETTING_META and v is not None}
+                    subtype = part.get("subtype", "normal_part")
+                    if subtype != "normal_part":
                         self.warnings.add("Slicer-Modifikatoren werden als separate Körper angezeigt, nicht verrechnet.")
-            return result
+                    break
+            merged = dict(parent_md)
+            merged.update(part_md)
+            merged["_object_name"] = parent_md.get("name") or ""
+            merged["_object_settings"] = obj_settings
+            merged["_part_settings"] = part_settings
+            merged["_settings"] = {**obj_settings, **part_settings}
+            merged["_subtype"] = subtype
+            return merged
         return {}
 
     def visit(self, path: str, obj_id: str, transform: np.ndarray, top: str, instance: int,
@@ -202,8 +249,12 @@ class Reader:
                 values = list(resource)
                 if index.isdigit() and int(index) < len(values):
                     color = _color(values[int(index)].get("displaycolor") or values[int(index)].get("color"))
+        extruder = 1
         try:
-            ext = int(details.get("extruder", "0")) - 1
+            ext_val = int(details.get("extruder", "0"))
+            if ext_val >= 1:
+                extruder = ext_val
+            ext = ext_val - 1
             if 0 <= ext < len(self.filaments):
                 color = _color(self.filaments[ext]) or color
         except (ValueError, TypeError):
@@ -213,9 +264,18 @@ class Reader:
             self.warnings.add("Flächenbemalung und einzelne Dreiecksfarben werden nicht dargestellt.")
         if color is None:
             self.warnings.add("Körper ohne lesbare Farbe erscheinen in neutralem Blau.")
+        body_name = details.get("name") or obj.get("name") or f"Körper {obj_id}"
         self.bodies.append({"id": f"body_{len(self.bodies):04d}",
-                            "name": details.get("name") or obj.get("name") or f"Körper {obj_id}",
-                            "color": color or "#4682B4", "object_id": top, "instance": instance,
+                            "name": body_name,
+                            "object_name": details.get("_object_name") or body_name,
+                            "color": color or "#4682B4",
+                            "color_explicit": color is not None,
+                            "extruder": extruder,
+                            "subtype": details.get("_subtype") or "normal_part",
+                            "object_settings": details.get("_object_settings") or {},
+                            "part_settings": details.get("_part_settings") or {},
+                            "settings": details.get("_settings") or {},
+                            "object_id": top, "instance": instance,
                             "tris": tris})
 
     def read(self) -> dict:
@@ -262,7 +322,9 @@ class Reader:
             self.warnings.add("Einige Körper konnten keiner Druckplatte zugeordnet werden.")
         if not plates:
             plates = [{"id": "1", "name": "Druckplatte 1"}]
-        return {"bodies": self.bodies, "plates": plates, "warnings": sorted(self.warnings)}
+        return {"bodies": self.bodies, "plates": plates, "warnings": sorted(self.warnings),
+                "project_settings": self.project_settings,
+                "filament_colors": [_color(c) for c in self.filaments]}
 
 
 def read_3mf(path: Path) -> dict:

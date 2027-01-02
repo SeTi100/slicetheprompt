@@ -251,6 +251,7 @@ def _prepare_import_for_slicing(
     color: str = "#4682B4",
     source_name: str = "mesh",
     write_source_3mf: bool = True,
+    render_bodies: list[tuple[np.ndarray, str, None]] | None = None,
 ) -> dict[str, Any]:
     """Schreibt aktualisiertes 3MF, `out/model.stl`, `out/print.stl`, `out/report.json` und `out/render.png`."""
     cfg = load_config(project_printer(d))
@@ -327,8 +328,15 @@ def _prepare_import_for_slicing(
     }
     (out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
 
-    render_col = "#4682B4" if (not color or color.upper() in ("#FFFFFF", "#E8E8E8", "#F0F0F0")) else color
-    render_path = render_png([(placed, render_col, None)], out / "render.png", title=d.name, bed=bed, max_tris=400_000)
+    if render_bodies:
+        shifted_render = []
+        for b_tris, b_col, _ in render_bodies:
+            col = "#4682B4" if (not b_col or b_col.upper() in ("#FFFFFF", "#E8E8E8", "#F0F0F0")) else b_col
+            shifted_render.append((b_tris + shift, col, None))
+        render_path = render_png(shifted_render, out / "render.png", title=d.name, bed=bed, max_tris=400_000)
+    else:
+        render_col = "#4682B4" if (not color or color.upper() in ("#FFFFFF", "#E8E8E8", "#F0F0F0")) else color
+        render_path = render_png([(placed, render_col, None)], out / "render.png", title=d.name, bed=bed, max_tris=400_000)
     return {
         "ok": True,
         "project": d.name,
@@ -348,9 +356,12 @@ def prepare_import(project: str, filename: str | None = None, plate: str | None 
     plates = prev.get("plates") or []
     active_plate = plate if plate in {p["id"] for p in plates} else (plates[0]["id"] if plates else "1")
     bodies = [b for b in prev["bodies"] if b["plate"] == active_plate] or prev["bodies"]
-    tris = np.concatenate([read_stl(d / b["stl"]) for b in bodies], axis=0)
+    body_meshes = [(read_stl(d / b["stl"]), b.get("color", "#4682B4"), None) for b in bodies]
+    tris = np.concatenate([m[0] for m in body_meshes], axis=0)
     color = bodies[0].get("color", "#4682B4")
-    return _prepare_import_for_slicing(d, tris, color=color, source_name=prev["source"], write_source_3mf=False)
+    return _prepare_import_for_slicing(
+        d, tris, color=color, source_name=prev["source"], write_source_3mf=False, render_bodies=body_meshes
+    )
 
 
 def replace_in_mesh(

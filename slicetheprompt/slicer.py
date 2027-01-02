@@ -521,10 +521,29 @@ def _project_template(exe: str) -> dict:
     return tpl
 
 
-def build_project_settings(machine_file: str, process_file: str, filament_files: list[str], exe: str) -> dict:
+def normalize_print_sequence(value) -> str:
+    """Normalisiert die Druckreihenfolge auf 'by layer' oder 'by object'."""
+    if value is None or value is False or value == "":
+        return "by layer"
+    if value is True:
+        return "by object"
+    key = re.sub(r"[\s_-]+", " ", str(value).strip().lower())
+    if key in ("by layer", "layer", "schicht", "nach schicht", "schichten"):
+        return "by layer"
+    if key in ("by object", "object", "objekt", "nach objekt", "objekte", "sequenziell", "sequential"):
+        return "by object"
+    raise ValueError(
+        f"Unbekannte Druckreihenfolge '{value}' – erlaubt: 'by layer' (schicht) oder 'by object' (objekt)"
+    )
+
+
+def build_project_settings(machine_file: str, process_file: str, filament_files: list[str], exe: str,
+                           process_overrides: dict | None = None) -> dict:
     """Drucker + Prozess + N Filamente zu einer project_settings.config für eine 3MF zusammenführen."""
     machine = json.loads(Path(machine_file).read_text(encoding="utf-8"))
     process = json.loads(Path(process_file).read_text(encoding="utf-8"))
+    if process_overrides:
+        process.update({k: str(v) for k, v in process_overrides.items() if v is not None})
     fils = [json.loads(Path(f).read_text(encoding="utf-8")) for f in filament_files]
     n = len(fils)
     tpl = _project_template(exe)
@@ -585,11 +604,28 @@ def _run(cmd: list[str], timeout: int, cwd: Path | None = None):
                           timeout=timeout, cwd=cwd, **kw)
 
 
+def _write_process_override(process_file: str, overrides: dict, outdir: Path) -> str:
+    """Kopie des Prozessprofils mit überschriebenen Werten (z. B. print_sequence='by object') schreiben."""
+    data = json.loads(Path(process_file).read_text(encoding="utf-8"))
+    for k, v in overrides.items():
+        if v is None:
+            continue
+        if isinstance(data.get(k), list):
+            data[k] = [str(v)]
+        else:
+            data[k] = str(v)
+    dst = Path(outdir) / "process_override.json"
+    dst.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return str(dst)
+
+
 def slice_model(model: str | Path, filament_files: list[str], quality: str = "standard",
                 filament_ids: list[int] | None = None, outdir: str | Path | None = None,
-                timeout: int = 900, drucker: str | None = None) -> dict:
-    """Slicen mit der CLI. model: STL (einfarbig, filament_ids = [Werkzeug 1-basiert]) oder 3MF (mehrteilig).
-    filament_files: Profile positionsgenau, Position i = Werkzeug T(i-1) = CFS-/ACE-Platz i."""
+                timeout: int = 900, drucker: str | None = None,
+                process_overrides: dict | None = None) -> dict:
+    """Slicen mit der CLI. model: STL (einfarbig, filament_ids = [Werkzeug 1-basiert]) oder 3MF (mehrteilig/mehrere Objekte).
+    filament_files: Profile positionsgenau, Position i = Werkzeug T(i-1) = CFS-/ACE-Platz i.
+    process_overrides: zusätzliche Prozess-Einstellungen (z. B. {'print_sequence': 'by object'})."""
     s = slicer_cfg(drucker=drucker)
     quality = quality.lower()
     files = s["files"]
@@ -606,19 +642,25 @@ def slice_model(model: str | Path, filament_files: list[str], quality: str = "st
     cli = s.get("cli") or {}
     prefix = cli.get("prefix", ["--cli"] if kind == "crealityprint" else [])
 
+    overrides = {k: v for k, v in (process_overrides or {}).items() if v is not None}
+    process_file = files["process"][quality]
+    if overrides and not (model.suffix.lower() == ".3mf" and kind == "crealityprint"):
+        process_file = _write_process_override(process_file, overrides, outdir)
+
     is_3mf = model.suffix.lower() == ".3mf"
     if is_3mf and kind == "crealityprint":
         # Creality Print 7: Einstellungen müssen in die 3MF eingebettet sein (--load-* ist dort verboten)
         from .threemf import embed_project_settings
         mv = re.search(r"Creality-(\d+\.\d+\.\d+)", (cli.get("help_head") or ""))
         embed_project_settings(model, build_project_settings(files["machine"], files["process"][quality],
-                                                             filament_files, s["exe"]),
+                                                             filament_files, s["exe"],
+                                                             process_overrides=overrides or None),
                                app_version=mv.group(1) if mv else "7.3.1")
         args: list[tuple[str, str | None]] = [("slice", "0"), ("allow-newer-file", None)]
     else:
         args = [
             ("slice", "0"),
-            ("load-settings", f"{files['machine']};{files['process'][quality]}"),
+            ("load-settings", f"{files['machine']};{process_file}"),
             ("load-filaments", ";".join(filament_files)),
         ]
         if filament_ids and not is_3mf:

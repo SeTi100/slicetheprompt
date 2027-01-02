@@ -3,6 +3,7 @@ import { OrbitControls } from "/vendor/OrbitControls.js";
 import { STLLoader } from "/vendor/STLLoader.js";
 import { Mechanism, freezePlan } from "/kinematics.js";
 import { buildBVH, meshesPenetrate } from "/collide.js";
+import { GcodeViewer } from "/gcode_view.js";
 import { initUsageUI, refreshSidebarPartCard, refreshUsageOverview } from "/usage.js";
 
 // ============================================================================
@@ -15,6 +16,14 @@ const S = {
   ghostVersion: null,      // null or "v001"
   state: null,             // current /api/projects/<p>/state payload
   viewMode: "print",       // "print" | "model"
+  studioMode: "model",     // "model" | "gcode"
+  gcode: {
+    file: null,
+    loading: false,
+    error: null,
+    bounds: null,
+    seq: 0,
+  },
   tool: "orbit",           // "orbit" | "pin" | "box" | "move" | "measure"
   overlays: {
     errors: true,
@@ -142,6 +151,8 @@ const annotationGroup = new THREE.Group();
 const previewGroup = new THREE.Group();
 const focusPulseGroup = new THREE.Group();
 const asmGhostGroup = new THREE.Group();   // Geisterkörper einer Baugruppe (durchscheinend)
+const gcodeGroup = new THREE.Group();      // Druckdatei-Ansicht (G-Code Bahnen + Druckkopf)
+gcodeGroup.visible = false;
 
 scene.add(
   envGroup,
@@ -154,8 +165,14 @@ scene.add(
   featureGroup,
   annotationGroup,
   previewGroup,
-  focusPulseGroup
+  focusPulseGroup,
+  gcodeGroup
 );
+
+const gcodeViewer = new GcodeViewer(gcodeGroup, {
+  onStateChange: (snap) => renderGcodeHudState(snap),
+  onBoundsChange: (box) => { S.gcode.bounds = box; },
+});
 
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 500);
 const raycaster = new THREE.Raycaster();
@@ -332,12 +349,12 @@ function buildEnvironment() {
   const bx = bed.x || 260;
   const by = bed.y || 260;
 
-  if (isAssembly()) {
+  if (isAssembly() && S.studioMode !== "gcode") {
     buildAssemblyEnvironment();
     return;
   }
 
-  if (S.viewMode === "print") {
+  if (S.studioMode === "gcode" || S.viewMode === "print") {
     // Creality Hi 260x260 Build Plate ([0..260, 0..260, z=0])
     const plateGeo = new THREE.PlaneGeometry(bx, by);
     const plateMat = new THREE.MeshStandardMaterial({
@@ -756,7 +773,8 @@ function updateClipPlane() {
 // Camera Presets & Smooth Focus
 // ============================================================================
 function setCameraPreset(preset) {
-  const box = S.partBounds || new THREE.Box3(new THREE.Vector3(80, 80, 0), new THREE.Vector3(180, 180, 40));
+  const activeBounds = S.studioMode === "gcode" ? (S.gcode.bounds || S.partBounds) : S.partBounds;
+  const box = activeBounds || new THREE.Box3(new THREE.Vector3(80, 80, 0), new THREE.Vector3(180, 180, 40));
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z, 35);
@@ -1461,7 +1479,13 @@ async function selectProject(projName, version = null, fitCam = true) {
   renderChecksAndSpec();
   renderCosts();
   refreshSidebarPartCard(projName);
-  await rebuildSceneGeometry(fitCam);
+  updateGcodeAvailabilityUI(projectChanged);
+  if (S.studioMode === "gcode") {
+    buildEnvironment();
+    await loadCurrentGcode(fitCam);
+  } else {
+    await rebuildSceneGeometry(fitCam);
+  }
 }
 
 function renderProjectSummary() {
@@ -2606,9 +2630,40 @@ function bindEvents() {
     btn.addEventListener("click", () => setTool(btn.dataset.tool));
   });
 
-  // Keyboard shortcuts (1..5, Esc)
+  // Keyboard shortcuts (1..5, Esc, und Pfeiltasten/Leertaste im Druckdatei-Modus)
   window.addEventListener("keydown", (ev) => {
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (S.studioMode === "gcode" && gcodeViewer.hasData()) {
+      if (ev.key === " ") {
+        ev.preventDefault();
+        gcodeViewer.setPlaying(!gcodeViewer.state.playing);
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        gcodeViewer.setPlaying(false);
+        gcodeViewer.setLayer(gcodeViewer.state.layerIdx + 1, true);
+        return;
+      }
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        gcodeViewer.setPlaying(false);
+        gcodeViewer.setLayer(gcodeViewer.state.layerIdx - 1, true);
+        return;
+      }
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        gcodeViewer.setPlaying(false);
+        gcodeViewer.setMoveInLayer(gcodeViewer.state.moveIdx + (ev.shiftKey ? 25 : 1));
+        return;
+      }
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        gcodeViewer.setPlaying(false);
+        gcodeViewer.setMoveInLayer(gcodeViewer.state.moveIdx - (ev.shiftKey ? 25 : 1));
+        return;
+      }
+    }
     if (ev.key === "1") setTool("orbit");
     else if (ev.key === "2") setTool("pin");
     else if (ev.key === "3") setTool("box");
@@ -2621,6 +2676,11 @@ function bindEvents() {
       setTool("orbit");
     }
   });
+
+  // Studio-Umschalter: Modell / Druckdatei
+  document.getElementById("btn-mode-model").addEventListener("click", () => setStudioMode("model"));
+  document.getElementById("btn-mode-gcode").addEventListener("click", () => setStudioMode("gcode"));
+  bindGcodeHudEvents();
 
   // Coordinate space switch
   const setSpace = async (mode) => {
@@ -3879,7 +3939,304 @@ async function kinPointerUp(ev) {
   return true;
 }
 
-Object.assign(window.__studio, { kinSelect, setAssemblyPose }); // Test-Hook
+// ============================================================================
+// Druckdatei-Ansicht (Modell / Druckdatei Umschalter & G-Code HUD)
+// ============================================================================
+function updateGcodeAvailabilityUI(projectChanged = false) {
+  const gcodes = S.state?.gcodes || [];
+  const dot = document.getElementById("gcode-avail-dot");
+  if (dot) dot.classList.toggle("hidden", gcodes.length === 0);
+
+  const fileRow = document.getElementById("gc-file-row");
+  const sel = document.getElementById("gc-file-select");
+  if (!sel) return;
+
+  if (projectChanged || !gcodes.some((g) => g.name === S.gcode.file)) {
+    const active = gcodes.find((g) => g.active) || gcodes[0];
+    S.gcode.file = active ? active.name : null;
+  }
+  sel.replaceChildren(
+    ...gcodes.map((g) => {
+      const mb = g.size_bytes >= 1024 * 1024
+        ? `${(g.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(g.size_bytes / 1024))} KB`;
+      return new Option(`${g.name} (${mb})`, g.name);
+    })
+  );
+  if (S.gcode.file) sel.value = S.gcode.file;
+  if (fileRow) fileRow.classList.toggle("hidden", gcodes.length <= 1);
+}
+
+function syncStudioModeVisibility() {
+  const isGc = S.studioMode === "gcode";
+  document.getElementById("btn-mode-model").classList.toggle("active", !isGc);
+  document.getElementById("btn-mode-gcode").classList.toggle("active", isGc);
+
+  for (const id of ["model-tools-group", "space-group", "model-overlays-group", "model-clip-group", "scene-legend", "cursor-readout"]) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("hidden", isGc);
+  }
+  document.getElementById("gcode-hud").classList.toggle("hidden", !isGc);
+
+  gcodeGroup.visible = isGc;
+  meshGroup.visible = !isGc;
+  edgesGroup.visible = !isGc && S.overlays.edges;
+  errorGroup.visible = !isGc && S.overlays.errors;
+  ghostCutGroup.visible = !isGc && S.overlays.errors;
+  ghostVersionGroup.visible = !isGc;
+  featureGroup.visible = !isGc && S.overlays.features;
+  annotationGroup.visible = !isGc;
+  previewGroup.visible = !isGc;
+  asmGhostGroup.visible = !isGc;
+}
+
+async function setStudioMode(mode, fitCam = true) {
+  const next = mode === "gcode" ? "gcode" : "model";
+  if (S.studioMode === next) return;
+  S.studioMode = next;
+  if (next === "model") {
+    gcodeViewer.setPlaying(false);
+    syncStudioModeVisibility();
+    await rebuildSceneGeometry(fitCam);
+    return;
+  }
+  syncStudioModeVisibility();
+  buildEnvironment();
+  updateGcodeAvailabilityUI(false);
+  await loadCurrentGcode(fitCam);
+}
+
+async function loadCurrentGcode(fitCam = true) {
+  const emptyEl = document.getElementById("gcode-empty-state");
+  const titleEl = document.getElementById("gcode-empty-title");
+  const subEl = document.getElementById("gcode-empty-sub");
+  const gcodes = S.state?.gcodes || [];
+  if (!S.currentProject || !gcodes.length) {
+    gcodeViewer.disposeGeometry();
+    S.gcode.bounds = null;
+    if (emptyEl) {
+      titleEl.textContent = "Keine Druckdatei vorhanden";
+      subEl.textContent = "Slice das Projekt zuerst, um Bahnen, Schichten und Druckkopf anzusehen.";
+      emptyEl.classList.remove("hidden");
+    }
+    renderGcodeHudState(null);
+    return;
+  }
+
+  const chosen = gcodes.find((g) => g.name === S.gcode.file) || gcodes[0];
+  S.gcode.file = chosen.name;
+  const cacheKey = `${S.currentProject}:${chosen.name}:${chosen.mtime}:${chosen.size_bytes}`;
+  if (gcodeViewer.hasData() && gcodeViewer.getCacheKey() === cacheKey) {
+    emptyEl?.classList.add("hidden");
+    renderGcodeHudState(gcodeViewer.getSnapshot());
+    if (fitCam && S.gcode.bounds) setCameraPreset("iso");
+    return;
+  }
+
+  const seq = ++S.gcode.seq;
+  S.gcode.loading = true;
+  if (emptyEl) {
+    const mb = (chosen.size_bytes / (1024 * 1024)).toFixed(1);
+    titleEl.textContent = "Druckdatei wird gelesen …";
+    subEl.textContent = `${chosen.name} (${mb} MB) – G0/G1/G2/G3-Bahnen werden geladen.`;
+    emptyEl.classList.remove("hidden");
+  }
+  try {
+    const url = `/api/projects/${encodeURIComponent(S.currentProject)}/gcode?file=${encodeURIComponent(chosen.name)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { const j = await resp.json(); if (j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    const buf = await resp.arrayBuffer();
+    if (seq !== S.gcode.seq || S.studioMode !== "gcode") return;
+    gcodeViewer.loadBinary(buf, S.currentProject, chosen.name, cacheKey);
+    emptyEl?.classList.add("hidden");
+    renderGcodeTypeList();
+    renderGcodeHudState(gcodeViewer.getSnapshot());
+    if (fitCam && S.gcode.bounds) setCameraPreset("iso");
+  } catch (err) {
+    if (seq !== S.gcode.seq) return;
+    console.warn("G-Code-Vorschau Fehler:", err);
+    gcodeViewer.disposeGeometry();
+    if (emptyEl) {
+      titleEl.textContent = "Druckdatei konnte nicht geladen werden";
+      subEl.textContent = String(err.message || err);
+      emptyEl.classList.remove("hidden");
+    }
+  } finally {
+    if (seq === S.gcode.seq) S.gcode.loading = false;
+  }
+}
+
+function renderGcodeTypeList() {
+  const list = document.getElementById("gc-type-list");
+  const sum = document.getElementById("gc-summary");
+  const snap = gcodeViewer.getSnapshot();
+  if (!list || !sum) return;
+  if (!snap) {
+    list.innerHTML = "";
+    sum.textContent = "–";
+    return;
+  }
+  const m = snap.meta;
+  const mb = m.size_bytes >= 1024 * 1024
+    ? `${(m.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(m.size_bytes / 1024))} KB`;
+  const seqLabel = m.print_sequence === "by object" ? "Nach Objekt" : "Nach Schicht";
+  const parts = [
+    `${mb} · ${m.layers.length} Schichten · ${seqLabel}`,
+    `${m.seg_count.toLocaleString("de-CH")} Segmente` + (m.arc_count ? ` (${m.arc_count.toLocaleString("de-CH")} Bögen)` : ""),
+  ];
+  const extras = [];
+  if (m.info?.time) extras.push(`⏱ ${m.info.time}`);
+  if (m.info?.filament_g) extras.push(`${m.info.filament_g} g`);
+  if (extras.length) parts.push(extras.join(" · "));
+  sum.innerHTML = parts.map((p) => escapeHtml(p)).join("<br>");
+
+  if (snap.colorMode === "tool") {
+    list.innerHTML = (m.tools || []).map((t) => `
+      <div class="gc-type-row">
+        <span class="gc-type-left">
+          <span class="gc-swatch" style="background:${escapeAttr(t.color)}"></span>
+          <span>Werkzeug ${escapeHtml(t.label)}</span>
+        </span>
+        <span class="gc-type-count">${Number(t.count || 0).toLocaleString("de-CH")}</span>
+      </div>`).join("");
+    const travel = (m.types || []).find((t) => t.id === 12);
+    if (travel && travel.count > 0) {
+      list.innerHTML += `
+        <label class="gc-type-row">
+          <span class="gc-type-left">
+            <input type="checkbox" data-gc-type="12" ${snap.typeVisible[12] ? "checked" : ""} />
+            <span class="gc-swatch" style="background:${escapeAttr(travel.color)}"></span>
+            <span>${escapeHtml(travel.label)}</span>
+          </span>
+          <span class="gc-type-count">${travel.count.toLocaleString("de-CH")}</span>
+        </label>`;
+    }
+    return;
+  }
+
+  const visibleTypes = (m.types || []).filter((t) => t.count > 0);
+  list.innerHTML = visibleTypes.map((t) => `
+    <label class="gc-type-row">
+      <span class="gc-type-left">
+        <input type="checkbox" data-gc-type="${t.id}" ${snap.typeVisible[t.id] ? "checked" : ""} />
+        <span class="gc-swatch" style="background:${escapeAttr(t.color)}"></span>
+        <span>${escapeHtml(t.label)}</span>
+      </span>
+      <span class="gc-type-count">${t.count.toLocaleString("de-CH")}</span>
+    </label>`).join("");
+}
+
+function renderGcodeHudState(snap) {
+  const layerNum = document.getElementById("gc-layer-num");
+  const layerZ = document.getElementById("gc-layer-z");
+  const layerObj = document.getElementById("gc-layer-obj");
+  const layerSlider = document.getElementById("gc-layer-slider");
+  const moveSlider = document.getElementById("gc-move-slider");
+  const moveLabel = document.getElementById("gc-move-label");
+  const playBtn = document.getElementById("gc-play-btn");
+  const nozzleEl = document.getElementById("gc-nozzle-readout");
+  if (!layerNum) return;
+
+  if (!snap) {
+    layerNum.textContent = "– / –";
+    layerZ.textContent = "Z – mm";
+    layerObj.classList.add("hidden");
+    layerSlider.max = "0";
+    layerSlider.value = "0";
+    moveSlider.max = "0";
+    moveSlider.value = "0";
+    moveLabel.textContent = "0 / 0";
+    playBtn.textContent = "▶";
+    nozzleEl.textContent = "–";
+    return;
+  }
+
+  layerNum.textContent = `${snap.layerIdx + 1} / ${snap.layerCount}`;
+  layerZ.textContent = `Z ${Number(snap.layer?.z ?? 0).toFixed(2)} mm`;
+  if (snap.layer?.object) {
+    layerObj.textContent = snap.layer.object;
+    layerObj.title = snap.layer.object;
+    layerObj.classList.remove("hidden");
+  } else {
+    layerObj.classList.add("hidden");
+  }
+  layerSlider.max = String(Math.max(0, snap.layerCount - 1));
+  layerSlider.value = String(snap.layerIdx);
+
+  moveSlider.max = String(snap.maxMove);
+  moveSlider.value = String(snap.moveIdx);
+  moveLabel.textContent = `${snap.moveIdx} / ${snap.maxMove}`;
+  playBtn.textContent = snap.playing ? "⏸" : "▶";
+
+  document.getElementById("gc-color-type").classList.toggle("active", snap.colorMode === "type");
+  document.getElementById("gc-color-tool").classList.toggle("active", snap.colorMode === "tool");
+  document.getElementById("gc-only-layer").checked = !!snap.onlyCurrentLayer;
+  document.getElementById("gc-show-head").checked = !!snap.showPrinthead;
+
+  if (snap.nozzle) {
+    const n = snap.nozzle;
+    nozzleEl.textContent = `${n.typeLabel} · X ${n.x.toFixed(1)}  Y ${n.y.toFixed(1)}  Z ${n.z.toFixed(2)}`;
+    nozzleEl.style.borderColor = n.typeColor;
+  } else {
+    nozzleEl.textContent = "–";
+    nozzleEl.style.borderColor = "";
+  }
+}
+
+function bindGcodeHudEvents() {
+  document.getElementById("gc-file-select").addEventListener("change", (e) => {
+    S.gcode.file = e.target.value;
+    loadCurrentGcode(true);
+  });
+  document.getElementById("gc-layer-slider").addEventListener("input", (e) => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setLayer(Number(e.target.value), true);
+  });
+  document.getElementById("gc-layer-up").addEventListener("click", () => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setLayer(gcodeViewer.state.layerIdx + 1, true);
+  });
+  document.getElementById("gc-layer-down").addEventListener("click", () => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setLayer(gcodeViewer.state.layerIdx - 1, true);
+  });
+  document.getElementById("gc-move-slider").addEventListener("input", (e) => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setMoveInLayer(Number(e.target.value));
+  });
+  document.getElementById("gc-play-btn").addEventListener("click", () => {
+    gcodeViewer.setPlaying(!gcodeViewer.state.playing);
+  });
+  document.getElementById("gc-speed-select").addEventListener("change", (e) => {
+    gcodeViewer.setSpeed(Number(e.target.value));
+  });
+  document.getElementById("gc-only-layer").addEventListener("change", (e) => {
+    gcodeViewer.setOnlyCurrentLayer(e.target.checked);
+  });
+  document.getElementById("gc-show-head").addEventListener("change", (e) => {
+    gcodeViewer.setShowPrinthead(e.target.checked);
+  });
+  document.getElementById("gc-color-type").addEventListener("click", () => {
+    gcodeViewer.setColorMode("type");
+    renderGcodeTypeList();
+  });
+  document.getElementById("gc-color-tool").addEventListener("click", () => {
+    gcodeViewer.setColorMode("tool");
+    renderGcodeTypeList();
+  });
+  document.getElementById("gc-type-list").addEventListener("change", (e) => {
+    const inp = e.target.closest("input[data-gc-type]");
+    if (!inp) return;
+    gcodeViewer.setTypeVisible(Number(inp.dataset.gcType), inp.checked);
+  });
+}
+
+Object.assign(window.__studio, { kinSelect, setAssemblyPose, setStudioMode, gcodeViewer }); // Test-Hook
 
 function handleResize() {
   const w = container.clientWidth;
@@ -3898,6 +4255,10 @@ let clockStart = performance.now();
 function animate() {
   requestAnimationFrame(animate);
   controls.update();
+
+  if (S.studioMode === "gcode") {
+    gcodeViewer.tick(performance.now());
+  }
 
   // Subtle pulse on ghost_cut meshes so missed cuts immediately catch the eye
   if (ghostCutGroup.children.length > 0 && ghostCutGroup.visible) {

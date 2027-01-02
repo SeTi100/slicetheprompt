@@ -109,7 +109,16 @@
     <!-- ==================== CENTER: 3D VIEWPORT & TOOLBAR ==================== -->
     <main id="viewport-area">
       <header id="viewport-toolbar">
-        <div class="tool-group" role="group" aria-label="Werkzeuge">
+        <div id="studio-mode-group" class="tool-group mode-switch-group" role="group" aria-label="Ansicht">
+          <button id="btn-mode-model" class="seg-btn active" title="3D-Modell, Prüfzonen &amp; Markierungen">Modell</button>
+          <button id="btn-mode-gcode" class="seg-btn" title="Geslicete Druckdatei (G-Code-Bahnen, Schichten &amp; Druckkopf)">
+            Druckdatei <span id="gcode-avail-dot" class="gcode-dot hidden"></span>
+          </button>
+        </div>
+
+        <div class="toolbar-divider"></div>
+
+        <div id="model-tools-group" class="tool-group" role="group" aria-label="Werkzeuge">
           <button class="tool-btn active" data-tool="orbit" title="Ansicht drehen / verschieben [Taste 1]">
             <span class="tool-key">1</span> Drehen
           </button>
@@ -139,7 +148,7 @@
 
         <div class="toolbar-divider"></div>
 
-        <div class="tool-group" role="group" aria-label="Overlays">
+        <div id="model-overlays-group" class="tool-group" role="group" aria-label="Overlays">
           <label class="toggle-pill" title="3D-Fehlerzonen (dünne Wände, Überhänge, leere Schnitte) einblenden">
             <input type="checkbox" id="chk-overlay-errors" checked />
             <span>Fehler-Zonen</span>
@@ -156,7 +165,7 @@
 
         <div class="toolbar-divider"></div>
 
-        <div class="tool-group clip-group" aria-label="Schnittebene">
+        <div id="model-clip-group" class="tool-group clip-group" aria-label="Schnittebene">
           <span class="clip-label">Schnitt:</span>
           <select id="clip-axis" class="select-xs">
             <option value="off">Aus</option>
@@ -209,6 +218,71 @@
 
         <!-- Legende für Farben & Overlays -->
         <div id="scene-legend" class="scene-legend"></div>
+
+        <!-- Druckdatei-HUD (nur im Modus „Druckdatei“ sichtbar) -->
+        <div id="gcode-hud" class="gcode-hud hidden">
+          <!-- Info & Bahntyp-Legende (links oben) -->
+          <div id="gcode-legend-card" class="gcode-card gcode-legend-card">
+            <div class="gcode-card-head">
+              <span class="gcode-title">Druckdatei</span>
+              <div class="gcode-color-seg" role="group" aria-label="Färbung">
+                <button id="gc-color-type" class="seg-btn active" title="Bahnen nach Typ färben">Bahntyp</button>
+                <button id="gc-color-tool" class="seg-btn" title="Bahnen nach Filament/Werkzeug färben">Filament</button>
+              </div>
+            </div>
+            <div id="gc-file-row" class="gc-file-row hidden">
+              <select id="gc-file-select" class="select-xs full-width"></select>
+            </div>
+            <div id="gc-summary" class="gc-summary">–</div>
+            <div id="gc-type-list" class="gc-type-list"></div>
+          </div>
+
+          <!-- Vertikaler Schicht-Regler (rechts) -->
+          <div id="gcode-layer-card" class="gcode-card gcode-layer-card">
+            <div class="gc-layer-head">
+              <span class="gc-kicker">Schicht</span>
+              <strong id="gc-layer-num" class="mono-bright">– / –</strong>
+              <span id="gc-layer-z" class="mono-dim">Z – mm</span>
+              <span id="gc-layer-obj" class="gc-obj-pill hidden"></span>
+            </div>
+            <div class="gc-layer-slider-wrap">
+              <button id="gc-layer-up" class="btn-xs" title="Eine Schicht höher [↑]">+</button>
+              <input type="range" id="gc-layer-slider" min="0" max="0" value="0" class="gc-v-slider" />
+              <button id="gc-layer-down" class="btn-xs" title="Eine Schicht tiefer [↓]">−</button>
+            </div>
+            <label class="gc-chk" title="Nur die aktuelle Schicht anzeigen">
+              <input type="checkbox" id="gc-only-layer" />
+              <span>Nur Schicht</span>
+            </label>
+            <label class="gc-chk" title="Vereinfachten Druckkopf mit Düse anzeigen">
+              <input type="checkbox" id="gc-show-head" checked />
+              <span>Druckkopf</span>
+            </label>
+          </div>
+
+          <!-- Untere Weg- & Abspiel-Leiste -->
+          <div id="gcode-play-bar" class="gcode-card gcode-play-bar">
+            <button id="gc-play-btn" class="btn-primary gc-play-btn" title="Abspielen / Pause [Leertaste]">▶</button>
+            <select id="gc-speed-select" class="select-xs" title="Abspielgeschwindigkeit">
+              <option value="0.5">0.5×</option>
+              <option value="1">1×</option>
+              <option value="2" selected>2×</option>
+              <option value="5">5×</option>
+              <option value="10">10×</option>
+              <option value="25">25×</option>
+            </select>
+            <span class="gc-kicker">Weg</span>
+            <input type="range" id="gc-move-slider" min="0" max="0" value="0" class="gc-move-slider" />
+            <span id="gc-move-label" class="mono-dim gc-move-label">0 / 0</span>
+            <span id="gc-nozzle-readout" class="gc-nozzle-pill">–</span>
+          </div>
+
+          <!-- Hinweis-Overlay falls kein G-Code oder beim Laden -->
+          <div id="gcode-empty-state" class="gcode-empty hidden">
+            <div id="gcode-empty-title" class="gcode-empty-title">Keine Druckdatei vorhanden</div>
+            <div id="gcode-empty-sub" class="gcode-empty-sub">Slice das Projekt zuerst, um Bahnen, Schichten und Druckkopf anzusehen.</div>
+          </div>
+        </div>
       </div>
     </main>
 

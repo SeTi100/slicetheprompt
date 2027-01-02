@@ -21,7 +21,7 @@ import webbrowser
 
 import yaml
 
-from . import assembly as asm_mod, history, import3mf, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, usage_eval as usage_mod
+from . import assembly as asm_mod, gcode_preview, history, import3mf, kosten as kosten_mod, meshcheck as mc, params as params_mod, pipeline, usage_eval as usage_mod
 from .config import (PROJECTS_DIR, STANDARD_DRUCKER, default_printer, load_config, project_dir, project_printer,
                      set_default_printer)
 from . import printers as printers_mod, spulen as spulen_mod
@@ -294,6 +294,8 @@ def build_import_state(d: Path, filename: str | None = None, plate: str | None =
             "render_png_url": f"{base}out/render.png?t={stamp}" if (out / "render.png").exists() else None,
             "orientations": [], "printer_bed": {"x": bed.get("x", 260), "y": bed.get("y", 260),
                 "z": bed.get("z", 300), "usable_xy": cfg.get("rules", {}).get("max_part_xy", [250, 250])},
+            "drucker": {"id": cfg.get("drucker"), "name": cfg.get("printer", {}).get("name")},
+            "gcodes": gcode_preview.list_project_gcodes(d),
             "import": {"sources": sources, "source": filename, "sha256": data.get("sha256"),
                        "plates": plates, "plate": plate, "warnings": data.get("warnings", []), "error": error}}
 
@@ -423,6 +425,7 @@ def build_project_state(d: Path, version: str | None = None, filename: str | Non
         "render_png_url": f"{base_files}/render.png?t={ts_tag}" if (asset_dir / "render.png").exists() else None,
         "printer_bed": {"x": bed_cfg.get("x", 260), "y": bed_cfg.get("y", 260), "z": bed_cfg.get("z", 300), "usable_xy": usable_cfg},
         "drucker": {"id": cfg.get("drucker"), "name": cfg.get("printer", {}).get("name")},
+        "gcodes": gcode_preview.list_project_gcodes(d),
         "orientations": ["auto"] + list(mc.ORIENTATIONS.keys()),
     }
 
@@ -765,8 +768,12 @@ def _projects_watch_signature(projects_root: Path) -> dict[str, Any]:
         if not d.is_dir():
             continue
         if import3mf.project_kind(d) == "import":
-            sig[d.name] = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size)
-                                for p in import3mf.source_files(d))
+            out = d / "out"
+            gcodes = sorted(out.glob("*.gcode")) if out.is_dir() else []
+            sig[d.name] = (
+                tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in import3mf.source_files(d)),
+                tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in gcodes),
+            )
             continue
         out = d / "out"
         mtimes = [
@@ -779,9 +786,10 @@ def _projects_watch_signature(projects_root: Path) -> dict[str, Any]:
                 out / "build.json",
                 out / "report.json",
                 out / "print.stl",
+                out / "slice.json",
                 out / "ui_feedback.json",
+                *(out.glob("*.gcode") if out.is_dir() else ()),
             )
-        
             if p.exists()
         ]
         if mtimes:
@@ -1050,6 +1058,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if len(segs) == 2 and segs[1] == "kosten":
                     d = _resolve_project_in_root(segs[0], self.projects_root)
                     self._send_json(project_costs(d))
+                    return
+
+                if len(segs) == 2 and segs[1] == "gcode":
+                    d = _resolve_project_in_root(segs[0], self.projects_root)
+                    gfile = (qs.get("file") or [None])[0]
+                    blob, _ = gcode_preview.get_preview_binary(d, gfile)
+                    self._send_bytes(blob, "application/octet-stream", status=200, cache="no-cache")
                     return
 
                 if len(segs) == 2 and segs[1] == "diff":

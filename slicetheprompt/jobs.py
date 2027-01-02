@@ -19,9 +19,9 @@ from .anycubic import KobraLan
 from .config import STANDARD_DRUCKER, STATE_DIR, load_config, material_cfg, printer_id, project_dir, project_printer
 from .moonraker import Moonraker, PrinterError
 from .pipeline import body_names, body_slug, load_spec, render
-from .slicer import filament_file, gcode_info, gcode_safety, slice_model
+from .slicer import filament_file, gcode_info, gcode_safety, normalize_print_sequence, slice_model
 from .stlio import read_stl
-from .threemf import write_multipart_3mf
+from .threemf import write_multiobject_3mf, write_multipart_3mf
 
 APPROVALS = STATE_DIR / "approvals.json"
 TOKEN_TTL_S = 6 * 3600
@@ -137,15 +137,257 @@ def _plan_kobra(names: list[str], want: dict, prof_want: dict, material: str, cf
     return plan, notes
 
 
+def _import_bodies_info(d: Path, plate: str | None = None) -> tuple[dict, list[dict]]:
+    """Körper einer importierten 3MF-Platte mit eindeutigen Namen und Original-Metadaten laden."""
+    from . import import3mf
+    prev = import3mf.preview(d)
+    plates = prev.get("plates") or []
+    active_plate = plate if plate in {p["id"] for p in plates} else (plates[0]["id"] if plates else "1")
+    raw_bodies = [b for b in prev["bodies"] if b["plate"] == active_plate] or prev["bodies"]
+    seen: dict[str, int] = {}
+    bodies = []
+    for b in raw_bodies:
+        base = b.get("name") or b["id"]
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        unique_name = base if count == 1 else f"{base} #{count}"
+        bodies.append({**b, "plan_name": unique_name})
+    return prev, bodies
+
+
+def _choose_slot_or_fallback(want, material: str, state: dict, fallback_index: int,
+                             notes: list[str], body_label: str) -> dict:
+    """Spule wählen; schlägt eine aus einer 3MF stammende Wunschfarbe fehl, ehrlich auf Material-Spule ausweichen."""
+    explicit_slot = isinstance(want, str) and re.fullmatch(r"T\d+[A-Z]", want.strip(), re.I)
+    try:
+        return cfsmod.choose_slot(want, None if explicit_slot else material, state)
+    except LookupError as exc:
+        if not want or explicit_slot:
+            raise
+        # Wenn eine 3MF eine bestimmte Farbe nennt, die nicht im CFS/ACE liegt, nächste Spule wählen
+        loaded = [s for s in state.get("slots", []) if s.get("loaded")]
+        mat_slots = [s for s in loaded if (s.get("type") or "").lower() == material.lower()]
+        pool = mat_slots or loaded
+        if not pool:
+            raise exc
+        chosen = pool[fallback_index % len(pool)]
+        notes.append(
+            f"3MF-Farbe {want} für '{body_label}' nicht geladen – nutze {chosen['slot']} "
+            f"({chosen.get('color_name') or chosen.get('color') or chosen.get('type')})."
+        )
+        return chosen
+
+
+def _split_connected_meshes(tris: np.ndarray) -> list[np.ndarray]:
+    """Zerlegt ein Dreiecksnetz (N, 3, 3) anhand gemeinsamer Ecken in unverbundene Volumenkörper."""
+    import numpy as np
+    from .meshcheck import weld
+    if len(tris) == 0:
+        return []
+    verts, faces = weld(tris, decimals=4)
+    n_verts = len(verts)
+    parent = list(range(n_verts))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b, c in faces:
+        ra, rb, rc = find(int(a)), find(int(b)), find(int(c))
+        if ra != rb:
+            parent[rb] = ra
+        if ra != rc:
+            parent[rc] = ra
+
+    groups: dict[int, list[int]] = {}
+    for idx, f in enumerate(faces):
+        r = find(int(f[0]))
+        groups.setdefault(r, []).append(idx)
+    if len(groups) <= 1:
+        return [tris]
+    # Deterministisch sortiert nach X, dann Y der Schwerpunkt-Position
+    parts = [tris[idxs] for idxs in groups.values()]
+    parts.sort(key=lambda t: (float(t.reshape(-1, 3)[:, 0].mean()), float(t.reshape(-1, 3)[:, 1].mean())))
+    return parts
+
+
+def _group_cad_bodies_into_objects(
+    body_entries: list[tuple[str, object, int, dict]],
+    object_name: str,
+    separate_disjoint: bool = True,
+) -> list[dict]:
+    """Gruppiert CAD-Körper zu Druckobjekten: räumlich getrennte Körper werden eigene <object>s,
+    sich berührende/ineinanderliegende Körper (z. B. Mehrfarb-Einlage) bleiben zusammen in einem Objekt."""
+    import numpy as np
+    if len(body_entries) <= 1 or not separate_disjoint:
+        return [{
+            "name": object_name,
+            "extruder": int(body_entries[0][2]),
+            "settings": {},
+            "parts": [
+                {"name": name, "tris": tris, "extruder": int(ext), "settings": cfg_b}
+                for name, tris, ext, cfg_b in body_entries
+            ],
+        }]
+
+    bboxes = []
+    for _, tris, _, _ in body_entries:
+        pts = np.asarray(tris, dtype=np.float64).reshape(-1, 3)
+        bboxes.append((pts.min(axis=0), pts.max(axis=0)))
+
+    n = len(body_entries)
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    tol = 0.25
+    for i in range(n):
+        min_i, max_i = bboxes[i]
+        for j in range(i + 1, n):
+            min_j, max_j = bboxes[j]
+            if np.all(min_i <= max_j + tol) and np.all(min_j <= max_i + tol):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    clusters: dict[int, list[int]] = {}
+    for idx in range(n):
+        clusters.setdefault(find(idx), []).append(idx)
+
+    if len(clusters) == 1:
+        return [{
+            "name": object_name,
+            "extruder": int(body_entries[0][2]),
+            "settings": {},
+            "parts": [
+                {"name": name, "tris": tris, "extruder": int(ext), "settings": cfg_b}
+                for name, tris, ext, cfg_b in body_entries
+            ],
+        }]
+
+    objects = []
+    for idxs in clusters.values():
+        parts = [
+            {
+                "name": body_entries[i][0],
+                "tris": body_entries[i][1],
+                "extruder": int(body_entries[i][2]),
+                "settings": body_entries[i][3],
+            }
+            for i in idxs
+        ]
+        name = parts[0]["name"] if len(parts) == 1 else f"{object_name}_{parts[0]['name']}"
+        objects.append({
+            "name": name,
+            "extruder": parts[0]["extruder"],
+            "settings": {},
+            "parts": parts,
+        })
+    return objects
+
+
+def _build_import_slice_objects(
+    d: Path,
+    plan: list[dict],
+    bed: dict,
+    je_koerper: dict,
+    plate: str | None = None,
+) -> tuple[list[dict], dict[str, str]]:
+    """Erzeugt getrennte 3MF-Objekte samt Einstellungen, Subtypen und Werkzeugzuordnung für ein Import-Projekt."""
+    import numpy as np
+    from . import meshcheck as mc
+
+    prev, bodies = _import_bodies_info(d, plate=plate)
+    raw_meshes = [read_stl(d / b["stl"]) for b in bodies]
+    combined = np.concatenate(raw_meshes, axis=0)
+    placed = mc.place_on_bed(combined, (bed["x"], bed["y"]))
+    shift = (placed - combined).reshape(-1, 3)[0]
+
+    plan_by_body = {p["body"]: p for p in plan}
+    default_plan = plan[0]
+
+    # Gruppieren nach (object_id, instance) in Originalreihenfolge → getrennte 3MF-Objekte bleiben getrennt
+    grouped: dict[tuple[str, int], list[tuple[dict, np.ndarray]]] = {}
+    for b, tris in zip(bodies, raw_meshes):
+        key = (str(b.get("object_id", b["id"])), int(b.get("instance", 0)))
+        grouped.setdefault(key, []).append((b, tris + shift))
+
+    objects: list[dict] = []
+    for (_, _), group in grouped.items():
+        first_b = group[0][0]
+        obj_name = first_b.get("object_name") or first_b["plan_name"]
+        obj_settings = dict(first_b.get("object_settings") or {})
+        parts = []
+        for b, shifted_tris in group:
+            p_entry = (
+                plan_by_body.get(b["plan_name"])
+                or plan_by_body.get(b.get("name"))
+                or plan_by_body.get(f"extruder_{b.get('extruder', 1)}")
+                or default_plan
+            )
+            p_settings = dict(b.get("part_settings") or {})
+            for key_cand in (b["plan_name"], b.get("name"), obj_name):
+                if key_cand and key_cand in je_koerper:
+                    p_settings.update({k: str(v) for k, v in je_koerper[key_cand].items()})
+            parts.append({
+                "name": b["plan_name"],
+                "tris": shifted_tris,
+                "extruder": int(p_entry["tool"]) + 1,
+                "subtype": b.get("subtype") or "normal_part",
+                "settings": p_settings,
+            })
+        objects.append({
+            "name": obj_name,
+            "extruder": parts[0]["extruder"],
+            "settings": obj_settings,
+            "parts": parts,
+        })
+
+    proj_overrides = dict(prev.get("project_settings") or {})
+    return objects, proj_overrides
+
+
 def plan_filaments(project: str, material: str | None = None, filament=None, profile=None) -> dict:
     """Spulen und Profile für ein Projekt bestimmen (ohne zu slicen)."""
+    from . import import3mf
     d = project_dir(project)
     cfg = load_config(project_printer(d))
     spec = load_spec(d)
     material = (material or spec.get("material") or cfg.get("default_material", "pla")).lower()
     material_cfg(cfg, material)
-    names = body_names(d) or ["_teil"]
-    want = _per_body(filament if filament is not None else spec.get("filament"), names)
+
+    is_import = import3mf.project_kind(d) == "import"
+    import_colors: dict[str, str] = {}
+    import_ext_index: dict[str, int] = {}
+    if is_import:
+        _, ibodies = _import_bodies_info(d)
+        distinct_ext = sorted({int(b.get("extruder", 1)) for b in ibodies})
+        user_fil = filament if filament is not None else spec.get("filament")
+        if len(distinct_ext) > 1 or isinstance(user_fil, dict):
+            names = [b["plan_name"] for b in ibodies]
+            for b in ibodies:
+                import_ext_index[b["plan_name"]] = int(b.get("extruder", 1)) - 1
+                if b.get("color_explicit") and b.get("color"):
+                    import_colors[b["plan_name"]] = b["color"]
+        else:
+            names = ["_teil"]
+    else:
+        names = body_names(d) or ["_teil"]
+
+    raw_want = filament if filament is not None else spec.get("filament")
+    want = _per_body(raw_want, names)
+    from_3mf_color: set[str] = set()
+    for n in names:
+        if not want[n] and n in import_colors:
+            want[n] = import_colors[n]
+            from_3mf_color.add(n)
+
     prof_want = _per_body(profile if profile is not None else spec.get("filament_profile"), names)
     from .slicer import slicer_cfg
     s = slicer_cfg(drucker=cfg["drucker"])
@@ -159,7 +401,22 @@ def plan_filaments(project: str, material: str | None = None, filament=None, pro
                 state = KobraLan(drucker=cfg["drucker"]).ace()
             except PrinterError as exc:
                 state["error"] = str(exc)
-        plan, notes = _plan_kobra(names, want, prof_want, material, cfg, catalog, default_by_type, state)
+        if state.get("slots") and any(sl.get("loaded") for sl in state["slots"]) and from_3mf_color:
+            # ACE aktiv + 3MF-Farbwünsche: fehlende Exakt-Farbe ehrlich auf vorhandene Spule mappen
+            notes = []
+            plan = []
+            for idx, n in enumerate(names):
+                w = want[n]
+                if n in from_3mf_color:
+                    sl = _choose_slot_or_fallback(w, material, state, import_ext_index.get(n, idx), notes, n)
+                else:
+                    fest = isinstance(w, str) and re.fullmatch(r"T\d+[A-Z]", w.strip(), re.I)
+                    sl = cfsmod.choose_slot(w, None if fest else material, state)
+                plan.append({"body": n, "slot": sl["slot"], "tool": sl["tool"],
+                             **{k: sl.get(k) for k in ("type", "color", "color_name", "code", "remain_pct")},
+                             "profile": prof_want[n] or default_by_type.get((sl["type"] or "").lower()) or default_by_type.get(material)})
+        else:
+            plan, notes = _plan_kobra(names, want, prof_want, material, cfg, catalog, default_by_type, state)
         if len({p["type"] for p in plan}) > 1:
             notes.append("Materialmix – Haftung zwischen den Materialien ist schlecht.")
         return {"project": d.name, "drucker": cfg["drucker"], "material": material, "multicolor": names != ["_teil"],
@@ -177,19 +434,24 @@ def plan_filaments(project: str, material: str | None = None, filament=None, pro
         notes.append("CFS-Platzzuordnung (map) ist umgestellt – Werkzeugnummern wurden entsprechend umgerechnet.")
 
     plan = []
-    for n in names:
+    for idx, n in enumerate(names):
         w = want[n]
         if use_cfs:
-            explicit_slot = isinstance(w, str) and re.fullmatch(r"T[1-4][A-Da-d]", w.strip(), re.I)
-            slot = cfsmod.choose_slot(w, None if explicit_slot else material, state)
+            if n in from_3mf_color:
+                slot = _choose_slot_or_fallback(w, material, state, import_ext_index.get(n, idx), notes, n)
+            else:
+                explicit_slot = isinstance(w, str) and re.fullmatch(r"T[1-4][A-Da-d]", w.strip(), re.I)
+                slot = cfsmod.choose_slot(w, None if explicit_slot else material, state)
             prof = prof_want[n] or cfsmod.match_profile(slot, catalog, default_by_type)
             plan.append({"body": n, "slot": slot["slot"], "tool": slot["tool"], "type": slot["type"],
                          "color": slot["color"], "color_name": slot["color_name"], "code": slot["code"],
                          "remain_pct": slot["remain_pct"], "profile": prof})
         else:
+            tool = import_ext_index.get(n, 0) if (is_import and names != ["_teil"]) else 0
             prof = prof_want[n] or default_by_type.get(material)
-            plan.append({"body": n, "slot": None, "tool": 0, "type": material.upper(), "color": None,
-                         "color_name": None, "code": None, "remain_pct": None, "profile": prof})
+            plan.append({"body": n, "slot": None, "tool": tool, "type": material.upper(),
+                         "color": import_colors.get(n), "color_name": None, "code": None,
+                         "remain_pct": None, "profile": prof})
     types = {p["type"] for p in plan}
     if len(types) > 1:
         notes.append(f"Materialmix {', '.join(sorted(types))} – Haftung zwischen den Materialien ist schlecht.")
@@ -288,17 +550,19 @@ def _print_kobra(ap: dict, entry: dict, gcode: Path) -> dict:
 
 
 def slice_project(project: str, material: str | None = None, quality: str | None = None,
-                  filament=None, profile=None) -> dict:
+                  filament=None, profile=None, print_sequence: str | None = None,
+                  plate: str | None = None) -> dict:
+    from . import import3mf, mesh_edit
     d = project_dir(project)
     drucker = project_printer(d)
     cfg = load_config(drucker)
     spec = load_spec(d)
     quality = (quality or spec.get("qualitaet") or "standard").lower()
+    is_import = import3mf.project_kind(d) == "import"
     report_p = d / "out" / "report.json"
     if not report_p.exists() or _gebaut_fuer(d) != {drucker}:
-        from . import import3mf, mesh_edit
-        if import3mf.project_kind(d) == "import":
-            mesh_edit.prepare_import(project)
+        if is_import:
+            mesh_edit.prepare_import(project, plate=plate)
         elif report_p.exists():
             raise RuntimeError(f"Teil wurde nicht für '{drucker}' gebaut (Drucker in spec.yaml geändert) – erst neu "
                                "prüfen (build_and_check), damit Toleranzen und Lage stimmen")
@@ -311,11 +575,13 @@ def slice_project(project: str, material: str | None = None, quality: str | None
 
     fp = plan_filaments(project, material, filament, profile)
     plan = fp["plan"]
-    # spec.yaml → slicer_je_koerper: {Körper: {Slicer-Schlüssel: Wert}} (nur mit `bodies` in model.py)
+    notes = list(fp["notes"])
+    # spec.yaml → slicer_je_koerper: {Körper: {Slicer-Schlüssel: Wert}}
     je_koerper = spec.get("slicer_je_koerper") or {}
-    unknown = set(je_koerper) - {p["body"] for p in plan}
-    if unknown:
-        raise ValueError(f"slicer_je_koerper: unbekannte Körper {', '.join(sorted(map(str, unknown)))}")
+    if not is_import:
+        unknown = set(je_koerper) - {p["body"] for p in plan}
+        if unknown:
+            raise ValueError(f"slicer_je_koerper: unbekannte Körper {', '.join(sorted(map(str, unknown)))}")
     work = d / "out" / "slice"
     work.mkdir(parents=True, exist_ok=True)
 
@@ -325,14 +591,74 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     filler = by_tool[plan[0]["tool"]]
     fil_files = [by_tool.get(t, filler) for t in range(max_tool + 1)]
 
-    if fp["multicolor"]:
-        bodies = [(p["body"], read_stl(d / "out" / f"print_{body_slug(p['body'])}.stl"), p["tool"] + 1)
-                  for p in plan]
-        model = write_multipart_3mf(work / f"{d.name}.3mf", bodies, object_name=d.name, settings=je_koerper)
-        res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker)
+    spec_seq_raw = print_sequence if print_sequence not in (None, "") else (
+        spec.get("druckreihenfolge") if spec.get("druckreihenfolge") is not None else spec.get("print_sequence")
+    )
+
+    process_overrides: dict[str, str] = {}
+    slice_objects: list[dict] | None = None
+
+    if is_import:
+        # 3MF-Import: Objekte bleiben getrennt inkl. Objekt-/Part-Einstellungen und Extruder/Farben
+        slice_objects, import_proj_overrides = _build_import_slice_objects(
+            d, plan, cfg["printer"]["bed"], je_koerper, plate=plate
+        )
+        process_overrides.update(import_proj_overrides)
+        seq = normalize_print_sequence(
+            spec_seq_raw if spec_seq_raw not in (None, "") else import_proj_overrides.get("print_sequence")
+        )
+        process_overrides["print_sequence"] = seq
+        model = write_multiobject_3mf(work / f"{d.name}.3mf", slice_objects)
+        res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker,
+                          process_overrides=process_overrides or None)
     else:
-        res = slice_model(d / "out" / "print.stl", fil_files, quality, filament_ids=[plan[0]["tool"] + 1],
-                          outdir=work, drucker=drucker)
+        seq = normalize_print_sequence(spec_seq_raw)
+        if seq == "by object":
+            process_overrides["print_sequence"] = seq
+        if fp["multicolor"]:
+            entries = [
+                (p["body"], read_stl(d / "out" / f"print_{body_slug(p['body'])}.stl"),
+                 p["tool"] + 1, je_koerper.get(p["body"], {}))
+                for p in plan
+            ]
+            slice_objects = _group_cad_bodies_into_objects(entries, d.name, separate_disjoint=True)
+            model = write_multiobject_3mf(work / f"{d.name}.3mf", slice_objects)
+            res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker,
+                              process_overrides=process_overrides or None)
+        elif seq == "by object" or str(spec.get("objekte") or "").lower() in ("getrennt", "separate"):
+            # Einfarbiges CAD-Projekt mit mehreren getrennten Körpern → in Einzelobjekte für 3MF zerlegen
+            parts_tris = _split_connected_meshes(read_stl(d / "out" / "print.stl"))
+            tool_1 = plan[0]["tool"] + 1
+            slice_objects = [
+                {
+                    "name": d.name if len(parts_tris) == 1 else f"{d.name}_{idx + 1}",
+                    "extruder": tool_1,
+                    "settings": {},
+                    "parts": [{"name": f"{d.name}_{idx + 1}", "tris": t, "extruder": tool_1, "settings": {}}],
+                }
+                for idx, t in enumerate(parts_tris)
+            ]
+            model = write_multiobject_3mf(work / f"{d.name}.3mf", slice_objects)
+            res = slice_model(model, fil_files, quality, outdir=work, drucker=drucker,
+                              process_overrides=process_overrides or None)
+        else:
+            res = slice_model(d / "out" / "print.stl", fil_files, quality, filament_ids=[plan[0]["tool"] + 1],
+                              outdir=work, drucker=drucker, process_overrides=process_overrides or None)
+
+    obj_names = [o["name"] for o in slice_objects] if slice_objects else [d.name]
+    obj_settings_summary = {}
+    if slice_objects:
+        for o in slice_objects:
+            merged_s = dict(o.get("settings") or {})
+            for p_item in o.get("parts") or []:
+                merged_s.update(p_item.get("settings") or {})
+            if merged_s:
+                obj_settings_summary[o["name"]] = merged_s
+    if seq == "by object":
+        if len(obj_names) <= 1:
+            notes.append("Nach Objekt drucken ist aktiv, es wurde aber nur 1 Objekt erkannt.")
+        else:
+            notes.append(f"Nach Objekt drucken aktiv ({len(obj_names)} getrennte Objekte).")
 
     tag = "_".join(sorted({p["type"].lower() for p in plan}))
     fuer = "" if drucker == STANDARD_DRUCKER else f"_{drucker}"
@@ -342,9 +668,9 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     expected = {p["tool"]: p["type"] for p in plan}
     problems = gcode_safety(info, cfg, fp["material"], expected_tools=expected)
 
-    # Vorschau in den echten Spulenfarben
+    # Vorschau in den echten Spulenfarben (bei Import-Projekten die Originalfarben erhalten)
     cols = {p["body"]: p["color"] for p in plan if p["color"]}
-    if cols:
+    if cols and not is_import:
         try:
             render(project, colors=cols if fp["multicolor"] else {"_single": plan[0]["color"]})
         except Exception:
@@ -359,7 +685,8 @@ def slice_project(project: str, material: str | None = None, quality: str | None
     slots = [{"body": p["body"], "slot": p["slot"], "tool": p["tool"], "type": p["type"], "code": p["code"],
               "color": p["color"], "profile": p["profile"]} for p in plan]
     (d / "out" / "slice.json").write_text(json.dumps({"gcode": str(final), "drucker": drucker, "material": fp["material"],
-                                                      "quality": quality, "slots": slots, "created": time.time()},
+                                                      "quality": quality, "print_sequence": seq, "objects": obj_names,
+                                                      "slots": slots, "created": time.time()},
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
     try:
         from .kosten import for_gcode
@@ -368,6 +695,8 @@ def slice_project(project: str, material: str | None = None, quality: str | None
         kosten = {"fehler": str(exc)}
     return {
         "gcode": str(final), "drucker": cfg["printer"]["name"], "quality": quality,
+        "print_sequence": seq, "objekte": obj_names,
+        **({"objekt_einstellungen": obj_settings_summary} if obj_settings_summary else {}),
         "filamente": [{"körper": (p["body"] if fp["multicolor"] else None), "spule": p["slot"],
                        "werkzeug": f"T{p['tool']}", "material": p["type"],
                        "farbe": f"{p['color_name']} {p['color']}" if p["color"] else None,
@@ -375,7 +704,7 @@ def slice_project(project: str, material: str | None = None, quality: str | None
         "time": info["time"], "filament_g": info["filament_g"], "filament_g_per_tool": info["filament_g_per_tool"],
         "filament_m": info["filament_m"], "layers": info["layers"], "layer_height": info["layer_height"],
         "tool_changes": info["tool_changes"], "max_nozzle_temp": info["max_nozzle_temp"],
-        "max_bed_temp": info["max_bed_temp"], "hinweise": fp["notes"], "blocked": problems,
+        "max_bed_temp": info["max_bed_temp"], "hinweise": notes, "blocked": problems,
         "approval_token": token, "png": str(d / "out" / "render.png"),
         "slicer_dropped_options": res.get("dropped_options"),
         "kosten": kosten,

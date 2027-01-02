@@ -224,16 +224,18 @@ def _parse_map(v: str):
 
 @server.tool(name="slice")
 def slice_gcode(project: str, material: str = "", quality: str = "", filament: str = "",
-                profile: str = "") -> dict:
+                profile: str = "", print_sequence: str = "") -> dict:
     """Druckfertige Drucklage slicen (Drucker aus spec.yaml → drucker: Hi mit Creality Print, Kobra S1 mit
     OrcaSlicer; für den Kobra S1 entsteht nur die Datei, kein Freigabe-Token).
-    Ein- oder mehrfarbig (bei 'bodies' in model.py automatisch als 3MF mit Filament je Körper).
+    Ein- oder mehrfarbig (bei 'bodies' in model.py oder 3MF-Importen automatisch als 3MF mit getrennten
+    Objekten, Einstellungen und Farben).
     material: 'pla'|'petg' (Standard aus spec.yaml), quality: 'fein'|'standard'|'grob',
-    filament/profile: wie bei filament_plan (leer = aus spec.yaml bzw. automatisch nach CFS-Spule).
+    filament/profile: wie bei filament_plan (leer = aus spec.yaml bzw. automatisch nach CFS-Spule),
+    print_sequence: 'by layer' (schicht, Standard) oder 'by object' (objekt = Nach Objekt drucken).
     Gibt je Körper Spule/Farbe/Profil, Druckzeit, Filament und einen Freigabe-Token zurück.
     Danach dem Nutzer alles zeigen und auf ausdrückliches 'drucken' warten."""
     return _safe(jobs.slice_project, project, material or None, quality or None,
-                 _parse_map(filament), _parse_map(profile))
+                 _parse_map(filament), _parse_map(profile), print_sequence or None)
 
 
 @server.tool()

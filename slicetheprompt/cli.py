@@ -226,6 +226,10 @@ def main(argv=None) -> int:
     s.add_argument("--quality")
     s.add_argument("--filament", help="T1C | schwarz | #FF0000 | koerper=weiss,schrift=T1D")
     s.add_argument("--profile", help="exakter Profilname (oder koerper=Profil,…)")
+    s.add_argument("--print-sequence", "--druckreihenfolge", dest="print_sequence", default=None,
+                   help="Druckreihenfolge: 'schicht' (by layer) oder 'objekt' (by object)")
+    s.add_argument("--nach-objekt", action="store_true",
+                   help="Kurzform für --print-sequence objekt (Nach Objekt drucken)")
     s = sub.add_parser("plan", help="Spulen-/Profilzuordnung anzeigen, ohne zu slicen")
     s.add_argument("project")
     s.add_argument("--filament")
@@ -371,8 +375,9 @@ def main(argv=None) -> int:
             _out(new_assembly(a.name, a.teile, a.desc))
         elif a.cmd == "slice":
             from .mcp_server import _parse_map
+            seq = "by object" if a.nach_objekt else a.print_sequence
             _out(jobs.slice_project(a.project, a.material, a.quality, _parse_map(a.filament or ""),
-                                    _parse_map(a.profile or "")))
+                                    _parse_map(a.profile or ""), print_sequence=seq))
         elif a.cmd == "plan":
             from .mcp_server import _parse_map
             r = jobs.plan_filaments(a.project, None, _parse_map(a.filament or ""), _parse_map(a.profile or ""))
