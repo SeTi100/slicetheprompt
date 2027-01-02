@@ -2663,6 +2663,11 @@ function bindEvents() {
         gcodeViewer.setMoveInLayer(gcodeViewer.state.moveIdx - (ev.shiftKey ? 25 : 1));
         return;
       }
+      if (ev.key === "l" || ev.key === "L") {
+        ev.preventDefault();
+        gcodeViewer.setOnlyCurrentLayer(!gcodeViewer.state.onlyCurrentLayer);
+        return;
+      }
     }
     if (ev.key === "1") setTool("orbit");
     else if (ev.key === "2") setTool("pin");
@@ -4285,6 +4290,8 @@ function renderGcodeHudState(snap) {
 
   document.getElementById("gc-color-type").classList.toggle("active", snap.colorMode === "type");
   document.getElementById("gc-color-tool").classList.toggle("active", snap.colorMode === "tool");
+  document.getElementById("gc-layers-all")?.classList.toggle("active", !snap.onlyCurrentLayer);
+  document.getElementById("gc-layers-only")?.classList.toggle("active", !!snap.onlyCurrentLayer);
   document.getElementById("gc-only-layer").checked = !!snap.onlyCurrentLayer;
   document.getElementById("gc-show-head").checked = !!snap.showPrinthead;
 
@@ -4395,6 +4402,12 @@ function bindGcodeHudEvents() {
   });
   document.getElementById("gc-only-layer").addEventListener("change", (e) => {
     gcodeViewer.setOnlyCurrentLayer(e.target.checked);
+  });
+  document.getElementById("gc-layers-all")?.addEventListener("click", () => {
+    gcodeViewer.setOnlyCurrentLayer(false);
+  });
+  document.getElementById("gc-layers-only")?.addEventListener("click", () => {
+    gcodeViewer.setOnlyCurrentLayer(true);
   });
   document.getElementById("gc-show-head").addEventListener("change", (e) => {
     gcodeViewer.setShowPrinthead(e.target.checked);

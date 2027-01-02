@@ -55,9 +55,9 @@ void main() {
 
   bool isCurrent = aLayer >= uCurrentLayer - 0.5;
   if (!isCurrent) {
-    // Vorherige Schichten sanft abdunkeln, damit die aktive Schicht klar hervorsticht
-    baseCol = mix(baseCol, vec3(0.16, 0.22, 0.30), 0.45);
-    vAlpha = visible * (tIdx == 12 ? 0.14 : 0.78);
+    // Vorherige Schichten deutlich abdunkeln, damit Infill & Wände der aktuellen Schicht klar lesbar bleiben
+    baseCol = mix(baseCol, vec3(0.11, 0.16, 0.23), 0.62);
+    vAlpha = visible * (tIdx == 12 ? 0.10 : 0.65);
   } else {
     vAlpha = visible * (tIdx == 12 ? 0.52 : 1.0);
   }
@@ -480,6 +480,7 @@ export class GcodeViewer {
     if (this.material) {
       this.material.uniforms.uOnlyCurrentLayer.value = this.state.onlyCurrentLayer ? 1.0 : 0.0;
     }
+    this._applyVisuals();
     this._notify();
   }
 
@@ -612,7 +613,13 @@ export class GcodeViewer {
     if (!lay) return;
 
     const visibleSegs = Math.min(this.data.segCount, lay.seg_start + this.state.moveIdx);
-    this.geometry.setDrawRange(0, visibleSegs * 2);
+    if (this.state.onlyCurrentLayer) {
+      const startSeg = Math.min(this.data.segCount, lay.seg_start);
+      const countSeg = Math.max(0, visibleSegs - startSeg);
+      this.geometry.setDrawRange(startSeg * 2, countSeg * 2);
+    } else {
+      this.geometry.setDrawRange(0, visibleSegs * 2);
+    }
     this.material.uniforms.uCurrentLayer.value = this.state.layerIdx;
 
     const nozzle = this.getNozzleInfo();
