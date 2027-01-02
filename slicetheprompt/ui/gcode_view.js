@@ -399,7 +399,9 @@ export class GcodeViewer {
 
   setPlaying(playing) {
     if (!this.data) return;
-    if (playing) {
+    const next = !!playing;
+    if (this.state.playing === next) return;
+    if (next) {
       const layers = this.data.meta.layers || [];
       const lay = this.getCurrentLayerMeta();
       const maxMove = lay ? Math.max(0, lay.seg_end - lay.seg_start) : 0;

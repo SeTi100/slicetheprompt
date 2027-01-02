@@ -4131,6 +4131,9 @@ function renderGcodeTypeList() {
     </label>`).join("");
 }
 
+let isScrubbingLayer = false;
+let isScrubbingMove = false;
+
 function renderGcodeHudState(snap) {
   const layerNum = document.getElementById("gc-layer-num");
   const layerZ = document.getElementById("gc-layer-z");
@@ -4146,10 +4149,10 @@ function renderGcodeHudState(snap) {
     layerNum.textContent = "– / –";
     layerZ.textContent = "Z – mm";
     layerObj.classList.add("hidden");
-    layerSlider.max = "0";
-    layerSlider.value = "0";
-    moveSlider.max = "0";
-    moveSlider.value = "0";
+    if (layerSlider.max !== "0") layerSlider.max = "0";
+    if (!isScrubbingLayer && layerSlider.value !== "0") layerSlider.value = "0";
+    if (moveSlider.max !== "0") moveSlider.max = "0";
+    if (!isScrubbingMove && moveSlider.value !== "0") moveSlider.value = "0";
     moveLabel.textContent = "0 / 0";
     playBtn.textContent = "▶";
     nozzleEl.textContent = "–";
@@ -4165,11 +4168,19 @@ function renderGcodeHudState(snap) {
   } else {
     layerObj.classList.add("hidden");
   }
-  layerSlider.max = String(Math.max(0, snap.layerCount - 1));
-  layerSlider.value = String(snap.layerIdx);
+  if (!isScrubbingLayer) {
+    const nextLayerMax = String(Math.max(0, snap.layerCount - 1));
+    if (layerSlider.max !== nextLayerMax) layerSlider.max = nextLayerMax;
+    const nextLayerVal = String(snap.layerIdx);
+    if (layerSlider.value !== nextLayerVal) layerSlider.value = nextLayerVal;
+  }
 
-  moveSlider.max = String(snap.maxMove);
-  moveSlider.value = String(snap.moveIdx);
+  if (!isScrubbingMove) {
+    const nextMoveMax = String(snap.maxMove);
+    if (moveSlider.max !== nextMoveMax) moveSlider.max = nextMoveMax;
+    const nextMoveVal = String(snap.moveIdx);
+    if (moveSlider.value !== nextMoveVal) moveSlider.value = nextMoveVal;
+  }
   moveLabel.textContent = `${snap.moveIdx} / ${snap.maxMove}`;
   playBtn.textContent = snap.playing ? "⏸" : "▶";
 
@@ -4180,23 +4191,49 @@ function renderGcodeHudState(snap) {
 
   if (snap.nozzle) {
     const n = snap.nozzle;
-    nozzleEl.textContent = `${n.typeLabel} · X ${n.x.toFixed(1)}  Y ${n.y.toFixed(1)}  Z ${n.z.toFixed(2)}`;
+    nozzleEl.textContent = `${n.typeLabel} · X ${n.x.toFixed(1)} Y ${n.y.toFixed(1)} Z ${n.z.toFixed(2)}`;
+    nozzleEl.title = nozzleEl.textContent;
     nozzleEl.style.borderColor = n.typeColor;
   } else {
     nozzleEl.textContent = "–";
+    nozzleEl.title = "";
     nozzleEl.style.borderColor = "";
   }
 }
 
 function bindGcodeHudEvents() {
+  // Verhindern, dass Klicks/Ziehen auf dem Druckdatei-HUD an den 3D-Canvas durchschlagen
+  for (const id of ["gcode-play-bar", "gcode-layer-card", "gcode-legend-card"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    for (const evt of ["pointerdown", "mousedown", "wheel"]) {
+      el.addEventListener(evt, (ev) => ev.stopPropagation());
+    }
+  }
+
   document.getElementById("gc-file-select").addEventListener("change", (e) => {
     S.gcode.file = e.target.value;
     loadCurrentGcode(true);
   });
-  document.getElementById("gc-layer-slider").addEventListener("input", (e) => {
+
+  const layerSlider = document.getElementById("gc-layer-slider");
+  const endLayerScrub = () => { isScrubbingLayer = false; };
+  layerSlider.addEventListener("pointerdown", () => {
+    isScrubbingLayer = true;
+    gcodeViewer.setPlaying(false);
+  });
+  layerSlider.addEventListener("pointerup", endLayerScrub);
+  layerSlider.addEventListener("pointercancel", endLayerScrub);
+  layerSlider.addEventListener("change", (e) => {
+    isScrubbingLayer = false;
     gcodeViewer.setPlaying(false);
     gcodeViewer.setLayer(Number(e.target.value), true);
   });
+  layerSlider.addEventListener("input", (e) => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setLayer(Number(e.target.value), true);
+  });
+
   document.getElementById("gc-layer-up").addEventListener("click", () => {
     gcodeViewer.setPlaying(false);
     gcodeViewer.setLayer(gcodeViewer.state.layerIdx + 1, true);
@@ -4205,9 +4242,27 @@ function bindGcodeHudEvents() {
     gcodeViewer.setPlaying(false);
     gcodeViewer.setLayer(gcodeViewer.state.layerIdx - 1, true);
   });
-  document.getElementById("gc-move-slider").addEventListener("input", (e) => {
+
+  const moveSlider = document.getElementById("gc-move-slider");
+  const endMoveScrub = () => { isScrubbingMove = false; };
+  moveSlider.addEventListener("pointerdown", () => {
+    isScrubbingMove = true;
+    gcodeViewer.setPlaying(false);
+  });
+  moveSlider.addEventListener("pointerup", endMoveScrub);
+  moveSlider.addEventListener("pointercancel", endMoveScrub);
+  moveSlider.addEventListener("change", (e) => {
+    isScrubbingMove = false;
     gcodeViewer.setPlaying(false);
     gcodeViewer.setMoveInLayer(Number(e.target.value));
+  });
+  moveSlider.addEventListener("input", (e) => {
+    gcodeViewer.setPlaying(false);
+    gcodeViewer.setMoveInLayer(Number(e.target.value));
+  });
+  window.addEventListener("pointerup", () => {
+    isScrubbingLayer = false;
+    isScrubbingMove = false;
   });
   document.getElementById("gc-play-btn").addEventListener("click", () => {
     gcodeViewer.setPlaying(!gcodeViewer.state.playing);
